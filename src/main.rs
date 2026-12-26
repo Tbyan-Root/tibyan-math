@@ -8,6 +8,8 @@ use std::env;
 use std::fs;
 use std::process::exit;
 
+include!("axis_font.rs");
+
 // ============================== Lexer ==============================
 
 #[derive(Clone, Debug, PartialEq)]
@@ -4635,71 +4637,55 @@ impl Canvas {
             }
         }
     }
-    /// أرقام تدريج PNG بخط نقطي واضح (بلا خط خارجي، std فقط).
-    /// الأشكال المشرقية مرسومة بصورها العربية المميزة (٠ نقطة، ٢/٣ بنقط
-    /// فوق سنّ، ٥ دائرة، ٧ على هيئة V و٨ مقلوبة) وبمقاس كبير ١٠×١٤
-    /// حتى لا تلتبس بالغربية عند تصغير اللقطة.
+    /// عرض نص المحاور بوحدات بكسل وفق تقدم الحروف في الخط الحقيقي.
+    fn digit_width(text: &str) -> i32 {
+        let scale = 0.030;
+        text.chars().map(|ch| AXIS_FONT.iter().find(|g| g.0 == ch)
+            .map(|g| (g.1 as f64 * scale).ceil() as i32).unwrap_or(0)).sum()
+    }
+    /// أرقام تدريج PNG بمخططات Noto Sans Arabic Bold الحقيقية
+    /// (١٢٣٤٥٦٧٨٩٠)، مملوءة بقاعدة اللف غير الصفري وتنعيم ٤×٤.
     fn digit(&mut self, x: i32, y: i32, text: &str, c: Rgb) {
-        const WESTERN: [[&str; 7]; 10] = [
-            [".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."],
-            ["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."],
-            [".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"],
-            ["#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###."],
-            ["...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."],
-            ["#####", "#....", "####.", "....#", "....#", "#...#", ".###."],
-            ["..#..", ".#...", "#....", "####.", "#...#", "#...#", ".###."],
-            ["#####", "....#", "...#.", "..#..", "..#..", "..#..", "..#.."],
-            [".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."],
-            [".###.", "#...#", "#...#", ".####", "....#", "...#.", "..#.."],
-        ];
-        const EASTERN: [[&str; 7]; 10] = [
-            // ٠ نقطة معيّنة صغيرة في الوسط
-            [".....", ".....", "..#..", ".###.", "..#..", ".....", "....."],
-            // ١ ألف قائمة بخطاف علوي
-            ["...##", "..#.#", "..#..", "..#..", "..#..", "..#..", ".###."],
-            // ٢ نقطتان فوق سنّ مقوّسة
-            [".#.#.", ".....", "..##.", ".#..#", "....#", "...#.", ".##.."],
-            // ٣ ثلاث نقط فوق سنّ مقوّسة
-            ["#.#.#", ".....", "..##.", ".#..#", "....#", "...#.", ".##.."],
-            // ٤ حلقة مفتوحة وساق نازلة
-            ["....#", "...##", "..#.#", ".#..#", "#####", "....#", "....#"],
-            // ٥ دائرة
-            [".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
-            // ٦ خطاف نازل ينعطف يسارًا
-            ["...##", "..#..", ".#...", "#....", "#..#.", ".##.#", "..##."],
-            // ٧ على هيئة V
-            ["#...#", "#...#", "#...#", ".#.#.", ".#.#.", "..#..", "..#.."],
-            // ٨ على هيئة V مقلوبة
-            ["..#..", "..#..", ".#.#.", ".#.#.", "#...#", "#...#", "#...#"],
-            // ٩ حلقة وذيل نازل
-            [".###.", "#...#", "#...#", ".####", "....#", "....#", "...#."],
-        ];
-        let mut cx = x;
+        let scale = 0.030;
+        let baseline = y as f64 + 19.0;
+        let mut cx = x as f64;
         for ch in text.chars() {
-            if ch == '-' || ch == '−' {
-                for dx in 0..8 { for dy in 0..2 {
-                    self.blend(cx + dx, y + 6 + dy, c, 0.95);
-                }}
-                cx += 11;
-            } else if ch == '.' || ch == '٫' {
-                for dy in 0..3 { for dx in 0..3 {
-                    self.blend(cx + 1 + dx, y + 11 + dy, c, 0.95);
-                }}
-                cx += 7;
-            } else if let Some(d) = digit_val(ch) {
-                let glyphs = if ('٠'..='٩').contains(&ch) { &EASTERN } else { &WESTERN };
-                for (row, line) in glyphs[d as usize].iter().enumerate() {
-                    for (col, cell) in line.chars().enumerate() {
-                        if cell == '#' {
-                            for sy in 0..2 { for sx in 0..2 {
-                                self.blend(cx + col as i32 * 2 + sx,
-                                           y + row as i32 * 2 + sy, c, 0.95);
-                            }}
+            let Some(glyph) = AXIS_FONT.iter().find(|g| g.0 == ch) else { continue };
+            let contours: Vec<Vec<(f64, f64)>> = glyph.2.iter().map(|contour|
+                contour.iter().map(|&(gx, gy)|
+                    (cx + gx as f64 * scale, baseline - gy as f64 * scale)).collect()).collect();
+            let (mut min_x, mut min_y, mut max_x, mut max_y) =
+                (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for contour in &contours { for &(px, py) in contour {
+                min_x = min_x.min(px); min_y = min_y.min(py);
+                max_x = max_x.max(px); max_y = max_y.max(py);
+            }}
+            if min_x <= max_x {
+                for py in min_y.floor() as i32..=max_y.ceil() as i32 {
+                    for px in min_x.floor() as i32..=max_x.ceil() as i32 {
+                        let mut covered = 0;
+                        for sy in 0..4 { for sx in 0..4 {
+                            let (qx, qy) = (px as f64 + (sx as f64 + 0.5) / 4.0,
+                                            py as f64 + (sy as f64 + 0.5) / 4.0);
+                            let mut winding = 0i32;
+                            for contour in &contours {
+                                for i in 0..contour.len() {
+                                    let (x0, y0) = contour[i];
+                                    let (x1, y1) = contour[(i + 1) % contour.len()];
+                                    let cross = (x1 - x0) * (qy - y0) - (qx - x0) * (y1 - y0);
+                                    if y0 <= qy && y1 > qy && cross > 0.0 { winding += 1; }
+                                    if y0 > qy && y1 <= qy && cross < 0.0 { winding -= 1; }
+                                }
+                            }
+                            if winding != 0 { covered += 1; }
+                        }}
+                        if covered > 0 {
+                            self.blend(px, py, c, covered as f64 / 16.0 * 0.98);
                         }
                     }
                 }
-                cx += 13;
             }
+            cx += glyph.1 as f64 * scale;
         }
     }
     fn rect(&mut self, x0: usize, y0: usize, x1: usize, y1: usize, c: Rgb) {
@@ -5127,7 +5113,7 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
             if v.abs() > major * 0.01 {
                 let (x, _) = to_px(v, 0.0);
                 let t = fmt(v);
-                let tw = t.chars().count() as i32 * 13;
+                let tw = Canvas::digit_width(&t);
                 let ly = (y0 as i32 + 8).clamp(oy as i32 + 2, (oy + h) as i32 - 18);
                 cv.digit((x as i32 - tw / 2).clamp(ox as i32 + 2, (ox + w) as i32 - tw - 2),
                          ly, &t, label_c);
@@ -5139,7 +5125,7 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
             if v.abs() > major * 0.01 {
                 let (_, y) = to_px(0.0, v);
                 let t = fmt(v);
-                let tw = t.chars().count() as i32 * 13;
+                let tw = Canvas::digit_width(&t);
                 let lx = (x0 as i32 + 8).clamp(ox as i32 + 2, (ox + w) as i32 - tw - 2);
                 cv.digit(lx, (y as i32 - 7).clamp(oy as i32 + 2, (oy + h) as i32 - 18),
                          &t, label_c);
