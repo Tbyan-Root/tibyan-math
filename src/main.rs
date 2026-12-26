@@ -13,6 +13,10 @@ use std::process::exit;
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
     Num(f64),
+    /// عدد حرفي دقيق (صحيح أو عشري منتهٍ) بسطًا ومقامًا مختصرين
+    Rat(i64, i64),
+    /// عشري حرفي دقيق (١٢٣٫٥) يُعرض عشريًا كما كُتب لا كسرًا
+    Dec(i64, i64),
     Ident(String),
     Str(String),
     Sym(String),
@@ -92,7 +96,8 @@ const BUILTIN_NAMES: &[&str] = &[
     "متجه", "ضرب_قياسي", "ضرب_اتجاهي", "زاويه_بين", "مصفوفه", "محدد", "معكوس",
     "منقوله", "عدد_مركب", "مرافق", "سعه", "متوسط", "الوسط_الحسابي", "وسيط",
     "منوال", "انحراف_معياري", "تباين", "معامل_الارتباط", "انحدار_خطي", "نقاط_تشتت",
-    "حراري", "طبوغرافي", "بحري",
+    "حراري", "طبوغرافي", "بحري", "جذور", "قيم_قصوي", "قيم_عظمي", "قيم_صغري",
+    "نقط_انقلاب", "حل_نظام", "اشتقاق", "تبسيط", "كسر",
 ];
 
 /// تمييز العدد بالعربية السليمة: عنصر واحد، عنصران، ٣–١٠ عناصر، ١١–٩٩ عنصرًا.
@@ -232,12 +237,15 @@ fn lex(src: &str) -> Result<Vec<Token>, String> {
             }
             _ if digit_val(c).is_some() => {
                 let mut val = 0.0f64;
+                let mut digits: Vec<u32> = Vec::new();
                 while i < chars.len() {
                     if let Some(d) = digit_val(chars[i]) {
                         val = val * 10.0 + d as f64;
+                        digits.push(d);
                         i += 1;
                     } else { break; }
                 }
+                let mut frac_len = 0usize;
                 // فاصلة عشرية: ٫ أو . (لكن ليس .. للفترات)
                 if i < chars.len() && (chars[i] == '٫'
                     || (chars[i] == '.' && !(i + 1 < chars.len() && chars[i + 1] == '.')
@@ -249,11 +257,25 @@ fn lex(src: &str) -> Result<Vec<Token>, String> {
                         if let Some(d) = digit_val(chars[i]) {
                             val += d as f64 * frac;
                             frac /= 10.0;
+                            digits.push(d);
+                            frac_len += 1;
                             i += 1;
                         } else { break; }
                     }
                 }
-                toks.push(Token { tok: Tok::Num(val), line });
+                // الحرفي الصحيح/العشري المنتهي كسر دقيق ما دام بسطه ومقامه
+                // داخل i64 (٠٫١ = ١/١٠ تمامًا)؛ الأضخم يترقى إلى f64.
+                let exact = if digits.len() <= 18 {
+                    let mut num: i128 = 0;
+                    for d in &digits { num = num * 10 + *d as i128; }
+                    let den = 10i128.pow(frac_len as u32);
+                    rational_pair(num, den)
+                } else { None };
+                toks.push(Token { tok: match exact {
+                    Some((n, d)) if frac_len > 0 => Tok::Dec(n, d),
+                    Some((n, d)) => Tok::Rat(n, d),
+                    None => Tok::Num(val),
+                }, line });
             }
             _ if superscript_val(c).is_some() || c == '⁻' => {
                 // أس علوي مباشر: س² ، س⁻¹
@@ -279,7 +301,7 @@ fn lex(src: &str) -> Result<Vec<Token>, String> {
             }
             _ => {
                 let two: String = chars[i..usize::min(i + 2, chars.len())].iter().collect();
-                if ["..", "+=", "-=", "*=", "==", "≠", "≤", "≥"].contains(&two.as_str()) {
+                if ["..", "+=", "-=", "*=", "==", "!=", "<=", ">=", "≠", "≤", "≥"].contains(&two.as_str()) {
                     toks.push(Token { tok: Tok::Sym(two), line });
                     i += 2;
                 } else if "+-×*÷/^=<>(),،:.[]{}|".contains(c) {
@@ -307,6 +329,10 @@ fn lex(src: &str) -> Result<Vec<Token>, String> {
 #[derive(Clone, Debug)]
 enum Expr {
     Num(f64),
+    /// كسر دقيق حرفي/رمزي مختصر، مقامه موجب دائمًا
+    Rational(i64, i64),
+    /// عشري حرفي دقيق مختصر، عرضه عشري (١٢٣٫٥ لا ٢٤٧/٢)
+    Decimal(i64, i64),
     Str(String),
     Bool(bool),
     Var(String),
@@ -319,6 +345,8 @@ enum Expr {
     /// معادلة قيمة قائمة بذاتها، ولا تُبنى إلا بعد «معادلة» أو «ارسم»:
     /// علامة = للإسناد فقط، فلا غموض في الـParser.
     Equation(Box<Expr>, Box<Expr>),
+    /// متباينة قيمة قائمة بذاتها: معادلة ص <= س² (تُظلَّل عند رسمها)
+    Inequality(Box<Expr>, Box<Expr>, String),
 }
 
 #[derive(Clone, Debug)]
@@ -347,6 +375,7 @@ enum Stmt {
 #[derive(Clone, Debug)]
 enum DrawItem {
     Equation { lhs: Expr, rhs: Expr, color: Option<Expr> },
+    Inequality { lhs: Expr, rhs: Expr, op: String, color: Option<Expr> },
     Value { expr: Expr, color: Option<Expr>, at: Option<Expr> },
 }
 
@@ -362,7 +391,7 @@ fn vars_used(e: &Expr, out: &mut HashSet<String>) {
         }
         Expr::Vector(items) => for a in items { vars_used(a, out); },
         Expr::Range(a, b) => { vars_used(a, out); vars_used(b, out); }
-        Expr::Equation(a, b) => { vars_used(a, out); vars_used(b, out); }
+        Expr::Equation(a, b) | Expr::Inequality(a, b, _) => { vars_used(a, out); vars_used(b, out); }
         _ => {}
     }
 }
@@ -641,7 +670,20 @@ impl Parser {
         let lhs = self.parse_expr()?;
         let mut color = None;
         let mut at = None;
-        let item = if self.is_sym("=") {
+        // ارسم ص <= س² — المتباينة تُظلَّل منطقتها، وحدّها خط متصل إن
+        // كانت غير صارمة (<=/>=) وخفيف إن كانت صارمة (</>)
+        let item = if let Expr::Binary(op, a, b) = &lhs {
+            if ["<", ">", "≤", "≥"].contains(&op.as_str()) {
+                DrawItem::Inequality { lhs: (**a).clone(), rhs: (**b).clone(),
+                                       op: op.clone(), color: None }
+            } else if self.is_sym("=") {
+                self.bump();
+                let rhs = self.parse_expr()?;
+                DrawItem::Equation { lhs, rhs, color: None }
+            } else {
+                DrawItem::Value { expr: lhs, color: None, at: None }
+            }
+        } else if self.is_sym("=") {
             self.bump();
             let rhs = self.parse_expr()?;
             DrawItem::Equation { lhs, rhs, color: None }
@@ -660,6 +702,8 @@ impl Parser {
         }
         Ok(match item {
             DrawItem::Equation { lhs, rhs, .. } => DrawItem::Equation { lhs, rhs, color },
+            DrawItem::Inequality { lhs, rhs, op, .. } =>
+                DrawItem::Inequality { lhs, rhs, op, color },
             DrawItem::Value { expr, .. } => DrawItem::Value { expr, color, at },
         })
     }
@@ -700,6 +744,10 @@ impl Parser {
         // والمعادلة الرياضية تُسبق بـ«ارسم» أو «معادلة» — لا غموض.
         let lhs = self.parse_bool_solid()?;
         let op = match self.peek() {
+            // <= و>= و!= صور أسكية مقبولة توحَّد إلى ≤ و≥ و≠
+            Tok::Sym(s) if s == "<=" => Some("≤".to_string()),
+            Tok::Sym(s) if s == ">=" => Some("≥".to_string()),
+            Tok::Sym(s) if s == "!=" => Some("≠".to_string()),
             Tok::Sym(s) if ["==", "≠", "<", ">", "≤", "≥"].contains(&s.as_str()) => Some(s.clone()),
             Tok::Ident(n) if n == "يساوي" => Some("==".to_string()),
             _ => None,
@@ -853,11 +901,19 @@ impl Parser {
     fn parse_primary(&mut self) -> Result<Expr, String> {
         match self.bump() {
             Tok::Num(n) => Ok(Expr::Num(n)),
+            Tok::Rat(n, d) => Ok(Expr::Rational(n, d)),
+            Tok::Dec(n, d) => Ok(Expr::Decimal(n, d)),
             Tok::Str(s) => Ok(Expr::Str(s)),
             Tok::Ident(name) => {
                 // دائرة = معادلة س² + ص² = ٢٥ — معادلة قيمة تُخزَّن ثم تُرسم
                 if name == "معادله" {
                     let lhs = self.parse_expr()?;
+                    if let Expr::Binary(op, a, b) = &lhs {
+                        if ["<", ">", "≤", "≥"].contains(&op.as_str()) {
+                            return Ok(Expr::Inequality(
+                                a.clone(), b.clone(), op.clone()));
+                        }
+                    }
                     if !self.eat_sym("=") {
                         return Err(format!(
                             "خطأ في السطر {}: «معادلة» تحتاج علامة «=» بين طرفيها",
@@ -941,7 +997,8 @@ impl Dyn {
         match self {
             Dyn::Const(n) => *n,
             Dyn::Expr(e, env) => match eval_expr_xyz(e, env, None, None) {
-                Ok(Value::Num(n)) if n.is_finite() => n,
+                // بوابة الرسم: الكسر الدقيق يتحول f64 هنا فقط
+                Ok(v) => v.as_num().ok().filter(|n| n.is_finite()).unwrap_or(0.0),
                 _ => 0.0,
             },
         }
@@ -1028,6 +1085,11 @@ enum Shape2D {
 #[derive(Clone, Debug)]
 enum Value {
     Num(f64),
+    /// كسر دقيق مختصر (بسط، مقام موجب): ١÷٣ يبقى 1/3 لا 0.3333.
+    /// يعيش في المفسر والعرض فقط؛ عند الرسم/الشيدر/الحلّال يتحول f64.
+    Rational(i64, i64),
+    /// عشري حرفي دقيق: حسابه كالكسر وعرضه كما كُتب
+    Decimal(i64, i64),
     Bool(bool),
     Str(String),
     Vector(Vec<f64>),
@@ -1041,13 +1103,137 @@ enum Value {
     Gradient(Gradient),
     /// معادلة مخزَّنة مع بيئتها وقت تعريفها: دائرة = معادلة س² + ص² = ٢٥
     Equation(Expr, Expr, HashMap<String, Value>, Option<Gradient>),
+    /// متباينة مخزَّنة مع بيئتها: منطقة = معادلة ص <= س²
+    Inequality(Expr, Expr, String, HashMap<String, Value>),
+    /// تعبير رمزي مبسّط قابل للطباعة والرسم: ناتج اشتقاق/تبسيط
+    Symbolic(Expr, HashMap<String, Value>),
     Nil,
+}
+
+
+// ================= الكسور الدقيقة (Rational) =================
+// قاعدة خارطة الطريق: الدقة داخل المفسر والعرض، وf64 عند بوابة
+// الرسم/الشيدر/الحلّال العددي فقط. كل عملية مختصرة بـGCD، ووسيط
+// i128 مُتحقق منه؛ فإن خرج الناتج المختصر عن i64 ترقّى إلى f64
+// بسلاسة — لا panic ولا التفاف صامت أبدًا.
+
+/// عرض عشري دقيق لكسر مقامه من عوامل ٢ و٥ فقط (عشري منتهٍ)
+fn decimal_display(n: i64, d: i64) -> String {
+    if d == 1 { return format!("{}", n); }
+    let sign = if n < 0 { "-" } else { "" };
+    let (mut rem, den) = ((n as i128).unsigned_abs(), d as u128);
+    let int = rem / den;
+    rem %= den;
+    let mut frac = String::new();
+    while rem != 0 && frac.len() < 18 {
+        rem *= 10;
+        frac.push_str(&(rem / den).to_string());
+        rem %= den;
+    }
+    format!("{}{}.{}", sign, int, frac.trim_end_matches('0'))
+}
+
+fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
+    a = a.unsigned_abs() as i128;
+    b = b.unsigned_abs() as i128;
+    while b != 0 { let r = a % b; a = b; b = r; }
+    a
+}
+
+/// اختصار بسط/مقام وتوحيد إشارة المقام؛ None إن لم يسع i64.
+fn rational_pair(num: i128, den: i128) -> Option<(i64, i64)> {
+    if den == 0 { return None; }
+    let (num, den) = if den < 0 { (-num, -den) } else { (num, den) };
+    if num == 0 { return Some((0, 1)); }
+    let g = gcd_i128(num, den).max(1);
+    let (num, den) = (num / g, den / g);
+    Some((i64::try_from(num).ok()?, i64::try_from(den).ok()?))
+}
+fn rational_value(num: i128, den: i128) -> Option<Value> {
+    rational_pair(num, den).map(|(n, d)| Value::Rational(n, d))
+}
+/// الزوج الدقيق لقيمة إن كانت كسرًا أو عددًا صحيحًا ممثَّلًا تمامًا في f64
+fn exact_pair(v: &Value) -> Option<(i64, i64)> {
+    match v {
+        Value::Rational(n, d) | Value::Decimal(n, d) => Some((*n, *d)),
+        Value::Num(n) if n.is_finite() && n.fract() == 0.0
+            && n.abs() <= 9_007_199_254_740_992.0 => Some((*n as i64, 1)),
+        _ => None,
+    }
+}
+
+/// عملية حسابية/مقارنة بين قيمتين: دقيقة إن أمكن، وإلا f64،
+/// مع تمرير المركّب/المتجه/المصفوفة إلى binary_algebra.
+fn arith_values(op: &str, l: &Value, r: &Value) -> Result<Value, String> {
+    if let (Some((a, b)), Some((c, d))) = (exact_pair(l), exact_pair(r)) {
+        let (a, b, c, d) = (a as i128, b as i128, c as i128, d as i128);
+        let exact = match op {
+            "+" => a.checked_mul(d).zip(b.checked_mul(d)).zip(c.checked_mul(b))
+                .and_then(|((ad, bd), cb)| ad.checked_add(cb).map(|n| (n, bd))),
+            "-" => a.checked_mul(d).zip(b.checked_mul(d)).zip(c.checked_mul(b))
+                .and_then(|((ad, bd), cb)| ad.checked_sub(cb).map(|n| (n, bd))),
+            "×" => a.checked_mul(c).zip(b.checked_mul(d)),
+            "÷" => {
+                if c == 0 { return Err("القسمة على صفر".into()); }
+                a.checked_mul(d).zip(b.checked_mul(c))
+            }
+            "^" if d == 1 && (-64..=64).contains(&c) => {
+                if a == 0 && c < 0 { return Err("القسمة على صفر".into()); }
+                let e = c.unsigned_abs() as u32;
+                match (a.checked_pow(e), b.checked_pow(e)) {
+                    (Some(n), Some(m)) =>
+                        Some(if c < 0 { (m, n) } else { (n, m) }),
+                    _ => None,
+                }
+            }
+            "==" => return Ok(Value::Bool(a * d == c * b)),
+            "≠" => return Ok(Value::Bool(a * d != c * b)),
+            "<" => return Ok(Value::Bool(a * d < c * b)),
+            ">" => return Ok(Value::Bool(a * d > c * b)),
+            "≤" => return Ok(Value::Bool(a * d <= c * b)),
+            "≥" => return Ok(Value::Bool(a * d >= c * b)),
+            _ => None,
+        };
+        if let Some((n, m)) = exact {
+            if let Some(v) = rational_value(n, m) { return Ok(v); }
+            // فيضان i64 بعد الاختصار: ترقية سلسة إلى f64 أدناه
+        }
+    }
+    // كسر مع مركّب/متجه/مصفوفة: يتحول f64 عند هذه البوابة
+    let demote = |v: &Value| match v {
+        Value::Rational(n, d) | Value::Decimal(n, d) =>
+            Value::Num(*n as f64 / *d as f64),
+        other => other.clone(),
+    };
+    if let Some(v) = binary_algebra(op, &demote(l), &demote(r))? {
+        return Ok(v);
+    }
+    let (x, y) = (l.as_num()?, r.as_num()?);
+    Ok(match op {
+        "+" => Value::Num(x + y),
+        "-" => Value::Num(x - y),
+        "×" => Value::Num(x * y),
+        "÷" => {
+            if y == 0.0 { return Err("القسمة على صفر".into()); }
+            Value::Num(x / y)
+        }
+        "^" => Value::Num(x.powf(y)),
+        "==" => Value::Bool((x - y).abs() < 1e-9),
+        "≠" => Value::Bool((x - y).abs() >= 1e-9),
+        "<" => Value::Bool(x < y),
+        ">" => Value::Bool(x > y),
+        "≤" => Value::Bool(x <= y),
+        "≥" => Value::Bool(x >= y),
+        _ => return Err(format!("عامل غير معروف {}", op)),
+    })
 }
 
 impl Value {
     fn as_num(&self) -> Result<f64, String> {
         match self {
             Value::Num(n) => Ok(*n),
+            Value::Rational(n, d) | Value::Decimal(n, d) =>
+                Ok(*n as f64 / *d as f64),
             // المساحة تحت المنحنى قيمة عددية (التكامل المحدد) تُرسم أيضًا مظللة
             Value::Shape(s) => match &**s {
                 Shape2D::AreaUnder { expr, env, a, b, .. } =>
@@ -1061,6 +1247,7 @@ impl Value {
         match self {
             Value::Bool(b) => *b,
             Value::Num(n) => *n != 0.0,
+            Value::Rational(n, _) | Value::Decimal(n, _) => *n != 0,
             Value::Nil => false,
             _ => true,
         }
@@ -1074,6 +1261,12 @@ impl Value {
                     format!("{:.4}", n).trim_end_matches('0').trim_end_matches('.').to_string()
                 }
             }
+            Value::Rational(n, d) => if *d == 1 {
+                format!("{}", n)
+            } else {
+                format!("{}/{}", n, d)
+            },
+            Value::Decimal(n, d) => decimal_display(*n, *d),
             Value::Bool(b) => if *b { "صح".into() } else { "خطأ".into() },
             Value::Str(s) => s.clone(),
             Value::Vector(v) => format!("({})",
@@ -1099,6 +1292,9 @@ impl Value {
             }
             Value::Gradient(g) => format!("تدرج {}", g.name()),
             Value::Equation(..) => "معادله".into(),
+            Value::Inequality(lhs, rhs, op, _) => format!("{} {} {}",
+                expr_to_string(lhs), op, expr_to_string(rhs)),
+            Value::Symbolic(e, _) => expr_to_string(e),
             Value::Nil => "لا_شيء".into(),
         }
     }
@@ -1149,6 +1345,8 @@ fn nice_step(raw: f64) -> f64 {
 enum Drawn {
     Curve2D { expr: Expr, env: HashMap<String, Value>, color: Rgb },          // ص = f(س)
     Implicit2D { expr: Expr, env: HashMap<String, Value>, color: Rgb },       // f(س,ص)=0
+    /// منطقة متباينة مظللة: expr سالب داخل المنطقة (lhs-rhs أو عكسه)
+    Inequality { expr: Expr, env: HashMap<String, Value>, color: Rgb, strict: bool },
     Polar { expr: Expr, env: HashMap<String, Value>, color: Rgb },            // ر = f(θ)
     Surface { expr: Expr, env: HashMap<String, Value>, color: Rgb,
               gradient: Option<Gradient> }, // ع = f(س,ص)
@@ -1243,6 +1441,7 @@ fn scene_uses_time(scene: &Scene) -> bool {
     }
     scene.drawn.iter().any(|d| match d {
         Drawn::Curve2D { expr, .. } | Drawn::Implicit2D { expr, .. }
+        | Drawn::Inequality { expr, .. }
         | Drawn::Polar { expr, .. } | Drawn::Surface { expr, .. }
         | Drawn::Implicit3D { expr, .. } => expr_uses(expr),
         Drawn::Solid(s, _) => solid_uses(s),
@@ -1282,7 +1481,7 @@ fn scene_bounds_2d(scene: &Scene) -> (f64, f64, f64) {
                     }
                 }
             }
-            Drawn::Implicit2D { expr, env, .. } => {
+            Drawn::Implicit2D { expr, env, .. } | Drawn::Inequality { expr, env, .. } => {
                 // مسح إشارة خشن حتى ±٢٠: أين يعبر الحقل الصفر؟
                 let n = 80usize;
                 let mut prev_row: Vec<f64> = Vec::new();
@@ -1454,14 +1653,15 @@ impl Interp {
                 self.vars.insert(name.clone(), v);
             }
             Stmt::AugAssign(name, op, e) => {
+                // الإسناد المركب يحفظ الدقة: كسر += كسر يبقى كسرًا
                 let cur = self.vars.get(name).cloned()
-                    .ok_or_else(|| format!("الاسم «{}» غير معرّف", name))?.as_num()?;
-                let rhs = self.eval(e)?.as_num()?;
-                let v = match op.as_str() {
-                    "+=" => cur + rhs, "-=" => cur - rhs, "*=" => cur * rhs,
-                    _ => cur,
+                    .ok_or_else(|| format!("الاسم «{}» غير معرّف", name))?;
+                let rhs = self.eval(e)?;
+                let base = match op.as_str() {
+                    "+=" => "+", "-=" => "-", "*=" => "×", _ => "+",
                 };
-                self.vars.insert(name.clone(), Value::Num(v));
+                let v = arith_values(base, &cur, &rhs)?;
+                self.vars.insert(name.clone(), v);
             }
             Stmt::If(cond, then, els) => {
                 if self.eval(cond)?.truthy() {
@@ -1553,6 +1753,7 @@ impl Interp {
     fn next_default_color(&mut self) -> Rgb {
         let last = self.scene.drawn.last().map(|d| match d {
             Drawn::Curve2D { color, .. } | Drawn::Implicit2D { color, .. }
+            | Drawn::Inequality { color, .. }
             | Drawn::Polar { color, .. } | Drawn::Surface { color, .. }
             | Drawn::Implicit3D { color, .. } | Drawn::Solid(_, color)
             | Drawn::Shape(_, color) => *color,
@@ -1594,8 +1795,12 @@ impl Interp {
                      gradient: Option<Gradient>) -> Result<(), String> {
         // تضمين الدوال الرياضية المعرّفة من المستخدم في الـIR نفسه،
         // فتُترجم المعادلة إلى شيدر GPU بدل التراجع إلى PNG.
-        let lhs_in = inline_math(lhs0, &self.math_funcs, 0);
-        let rhs_in = inline_math(rhs0, &self.math_funcs, 0);
+        let lhs_in = expand_symbolic_calls(
+            &inline_math(lhs0, &self.math_funcs, 0),
+            Some(&self.math_funcs), &env);
+        let rhs_in = expand_symbolic_calls(
+            &inline_math(rhs0, &self.math_funcs, 0),
+            Some(&self.math_funcs), &env);
         let (lhs, rhs) = (&lhs_in, &rhs_in);
         let mut used = HashSet::new();
         vars_used(lhs, &mut used);
@@ -1617,6 +1822,21 @@ impl Interp {
         self.push_drawn(drawn)
     }
 
+    fn push_inequality(&mut self, lhs0: &Expr, rhs0: &Expr, op: &str,
+                       env: HashMap<String, Value>, color: Rgb)
+        -> Result<(), String> {
+        let lhs = inline_math(lhs0, &self.math_funcs, 0);
+        let rhs = inline_math(rhs0, &self.math_funcs, 0);
+        // expr سالب داخل المنطقة دائمًا: <=/< تعني lhs-rhs<0، و>=/> عكسه
+        let expr = if op == "<=" || op == "≤" || op == "<" {
+            Expr::Binary("-".into(), Box::new(lhs), Box::new(rhs))
+        } else {
+            Expr::Binary("-".into(), Box::new(rhs), Box::new(lhs))
+        };
+        self.push_drawn(Drawn::Inequality {
+            expr, env, color, strict: op == "<" || op == ">" })
+    }
+
     fn exec_draw(&mut self, item: &DrawItem) -> Result<(), String> {
         match item {
             DrawItem::Equation { lhs, rhs, color } => {
@@ -1630,6 +1850,13 @@ impl Interp {
                     if none_given { Some(Gradient::Height) } else { None });
                 let env = self.vars.clone();
                 self.push_equation(lhs, rhs, env, color, gradient)?;
+            }
+            DrawItem::Inequality { lhs, rhs, op, color } => {
+                let fallback = if color.is_none() { self.next_default_color() }
+                    else { [38, 110, 220] };
+                let (color, _) = self.color_or_gradient(color, fallback)?;
+                let env = self.vars.clone();
+                self.push_inequality(lhs, rhs, op, env, color)?;
             }
             DrawItem::Value { expr, color, at } => {
                 let color_expr_none = color.is_none();
@@ -1666,6 +1893,13 @@ impl Interp {
                     Value::Shape(shape) => {
                         let c = color;
                         self.push_drawn(Drawn::Shape(*shape, c))?;
+                    }
+                    Value::Inequality(lhs, rhs, op, env) => {
+                        self.push_inequality(&lhs, &rhs, &op, env, color)?;
+                    }
+                    // ناتج اشتقاق/تبسيط يُرسم منحنى ص = التعبير الرمزي
+                    Value::Symbolic(expr, env) => {
+                        self.push_drawn(Drawn::Curve2D { expr, env, color })?;
                     }
                     // العدد المركب على مستوى أرجاند: نقطة وقطعة من نقطة الأصل
                     Value::Complex(a, b) => {
@@ -1757,6 +1991,9 @@ fn inline_math(e: &Expr, funcs: &HashMap<String, (Vec<String>, Expr)>, depth: us
         Expr::Equation(a, b) => Expr::Equation(
             Box::new(inline_math(a, funcs, depth + 1)),
             Box::new(inline_math(b, funcs, depth + 1))),
+        Expr::Inequality(a, b, op) => Expr::Inequality(
+            Box::new(inline_math(a, funcs, depth + 1)),
+            Box::new(inline_math(b, funcs, depth + 1)), op.clone()),
         _ => e.clone(),
     }
 }
@@ -1775,6 +2012,8 @@ fn subst(e: &Expr, map: &HashMap<&str, &Expr>) -> Expr {
         Expr::Vector(items) => Expr::Vector(items.iter().map(|a| subst(a, map)).collect()),
         Expr::Range(a, b) => Expr::Range(Box::new(subst(a, map)), Box::new(subst(b, map))),
         Expr::Equation(a, b) => Expr::Equation(Box::new(subst(a, map)), Box::new(subst(b, map))),
+        Expr::Inequality(a, b, op) => Expr::Inequality(
+            Box::new(subst(a, map)), Box::new(subst(b, map)), op.clone()),
         _ => e.clone(),
     }
 }
@@ -1797,6 +2036,8 @@ fn dyn_of(e: &Expr, vars: &HashMap<String, Value>,
           funcs: Option<&HashMap<String, (Vec<String>, Expr)>>) -> Dyn {
     match e {
         Expr::Num(n) => Dyn::Const(*n),
+        Expr::Rational(n, d) | Expr::Decimal(n, d) =>
+            Dyn::Const(*n as f64 / *d as f64),
         _ => Dyn::Expr(match funcs {
             Some(f) => inline_math(e, f, 0),
             None => e.clone(),
@@ -1935,54 +2176,1244 @@ fn shape_measure(s: &Shape2D) -> Option<(f64, f64)> {
     })
 }
 
-/// محدد مصفوفة مربعة (٢×٢ و٣×٣ بصيغة مباشرة، وأكبر بفكّ المحدد)
-fn determinant(m: &[Vec<f64>]) -> Result<f64, String> {
+
+// ================= الحلّال العددي (برنت) =================
+// مسح منتظم لالتقاط تغيّر الإشارة ثم طريقة برنت (استيفاء تربيعي عكسي/
+// قاطع مع سقوط آمن إلى التنصيف). حارس خطوط التقارب: لا يُقبل «جذر»
+// إلا إذا كانت |د(س)| صغيرة فعلًا قياسًا بمقياس الفترة، فلا تُحسب
+// قفزة ١/س عند الصفر جذرًا رغم تغيّر الإشارة.
+
+const MAX_SOLVER_SAMPLES: usize = 2_000;
+const MAX_MATRIX_DIM: usize = 128;
+const MAX_SYM_NODES: usize = 5_000;
+
+fn brent_root<F: Fn(f64) -> f64>(f: &F, a0: f64, b0: f64,
+                                 fa0: f64, fb0: f64) -> Option<f64> {
+    if !fa0.is_finite() || !fb0.is_finite() { return None; }
+    if fa0 == 0.0 { return Some(a0); }
+    if fb0 == 0.0 { return Some(b0); }
+    if (fa0 < 0.0) == (fb0 < 0.0) { return None; }
+    let (mut a, mut b, mut c) = (a0, b0, b0);
+    let (mut fa, mut fb, mut fc) = (fa0, fb0, fb0);
+    let (mut d, mut e) = (b - a, b - a);
+    for _ in 0..100 {
+        if (fb > 0.0 && fc > 0.0) || (fb < 0.0 && fc < 0.0) {
+            c = a; fc = fa; d = b - a; e = d;
+        }
+        if fc.abs() < fb.abs() {
+            a = b; b = c; c = a;
+            fa = fb; fb = fc; fc = fa;
+        }
+        let tol = 2.0 * f64::EPSILON * b.abs() + 1e-13;
+        let xm = 0.5 * (c - b);
+        if xm.abs() <= tol || fb == 0.0 { return Some(b); }
+        if e.abs() >= tol && fa.abs() > fb.abs() {
+            let s = fb / fa;
+            let (mut p, mut q) = if a == c {
+                (2.0 * xm * s, 1.0 - s)
+            } else {
+                let q0 = fa / fc;
+                let r = fb / fc;
+                (s * (2.0 * xm * q0 * (q0 - r) - (b - a) * (r - 1.0)),
+                 (q0 - 1.0) * (r - 1.0) * (s - 1.0))
+            };
+            if p > 0.0 { q = -q; }
+            p = p.abs();
+            let min1 = 3.0 * xm * q - (tol * q).abs();
+            let min2 = (e * q).abs();
+            if 2.0 * p < min1.min(min2) {
+                e = d; d = p / q;
+            } else {
+                d = xm; e = d;
+            }
+        } else {
+            d = xm; e = d;
+        }
+        a = b; fa = fb;
+        b += if d.abs() > tol { d } else if xm > 0.0 { tol } else { -tol };
+        fb = f(b);
+        if !fb.is_finite() { return None; }
+    }
+    Some(b)
+}
+
+/// قبول الجذر: |د(س)| < ١e-٧، أو صغيرة قياسًا بقيم طرفي فترة الالتقاط
+/// (دالة شديدة الميل جذرها دقيق رغم كبر |د| المطلق؛ وخط التقارب
+/// قيمته عند «الجذر» المزعوم عملاقة قياسًا بالطرفين فيُرفض).
+fn accept_root<F: Fn(f64) -> f64>(f: &F, x: f64, fa: f64, fb: f64) -> bool {
+    let fx = f(x);
+    fx.is_finite()
+        && (fx.abs() <= 1e-7
+            || fx.abs() <= 1e-6 * fa.abs().max(fb.abs()).max(1.0))
+}
+
+fn dedupe_sorted(mut xs: Vec<f64>) -> Vec<f64> {
+    xs.sort_by(|a, b| a.total_cmp(b));
+    let mut out: Vec<f64> = Vec::new();
+    for x in xs {
+        if x.is_finite()
+            && out.last().map(|q: &f64| (x - q).abs() > 1e-7 * (1.0 + x.abs()))
+                .unwrap_or(true) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// كل جذور د في [من، إلى]: تغيّر إشارة (برنت) + جذور مماسية
+/// (قاع محلي لـ|د| يقترب من الصفر، يُصفّى بالقسم الذهبي على د²).
+fn find_roots<F: Fn(f64) -> f64>(f: &F, lo: f64, hi: f64)
+    -> Result<Vec<f64>, String> {
+    let n = MAX_SOLVER_SAMPLES;
+    let step = (hi - lo) / n as f64;
+    let xs: Vec<f64> = (0..=n).map(|i| lo + step * i as f64).collect();
+    let fs: Vec<f64> = xs.iter().map(|x| f(*x)).collect();
+    if fs.iter().filter(|v| **v == 0.0).count() > n / 2 {
+        return Err("الدالة صفرية في الفترة كلها، فجذورها لا نهائية".into());
+    }
+    let mut roots = Vec::new();
+    for i in 0..=n {
+        if fs[i] == 0.0 { roots.push(xs[i]); }
+    }
+    for i in 0..n {
+        let (fa, fb) = (fs[i], fs[i + 1]);
+        if fa.is_finite() && fb.is_finite() && fa != 0.0 && fb != 0.0
+            && (fa < 0.0) != (fb < 0.0) {
+            if let Some(x) = brent_root(f, xs[i], xs[i + 1], fa, fb) {
+                if accept_root(f, x, fa, fb) { roots.push(x); }
+            }
+        }
+    }
+    // جذر مماسي لا يغيّر الإشارة: (س-١)²
+    for i in 1..n {
+        let (a, m, b) = (fs[i - 1].abs(), fs[i].abs(), fs[i + 1].abs());
+        if !(a.is_finite() && m.is_finite() && b.is_finite()) { continue; }
+        if m <= a && m <= b && m < 0.25 * a.max(b) && fs[i] != 0.0
+            && (fs[i - 1] < 0.0) == (fs[i] < 0.0)
+            && (fs[i] < 0.0) == (fs[i + 1] < 0.0) {
+            let x = golden_extreme(&|t| { let v = f(t); v * v },
+                                   xs[i - 1], xs[i + 1], false);
+            if f(x).abs() <= 1e-10 { roots.push(x); }
+        }
+    }
+    let roots = dedupe_sorted(roots);
+    if roots.len() > 1_000 {
+        return Err("جذور كثيرة جدًا في الفترة؛ ضيّق الفترة".into());
+    }
+    Ok(roots)
+}
+
+/// تصغير/تكبير بالقسم الذهبي على فترة صغيرة حول قيمة قصوى ممسوحة
+fn golden_extreme<F: Fn(f64) -> f64>(f: &F, a0: f64, b0: f64, maximize: bool)
+    -> f64 {
+    let gr = (5.0f64.sqrt() - 1.0) / 2.0;
+    let (mut a, mut b) = (a0, b0);
+    let mut c = b - gr * (b - a);
+    let mut d = a + gr * (b - a);
+    for _ in 0..90 {
+        if b - a < 1e-13 * (1.0 + a.abs()) { break; }
+        let (fc, fd) = (f(c), f(d));
+        if !fc.is_finite() || !fd.is_finite() { break; }
+        if (fc < fd) == maximize {
+            a = c; c = d; d = a + gr * (b - a);
+        } else {
+            b = d; d = c; c = b - gr * (b - a);
+        }
+    }
+    (a + b) / 2.0
+}
+
+/// القيم القصوى المحلية: (س، د(س)، +١ عظمى / -١ صغرى)
+fn find_extrema<F: Fn(f64) -> f64>(f: &F, lo: f64, hi: f64)
+    -> Vec<(f64, f64, i32)> {
+    let n = 1_000usize;
+    let step = (hi - lo) / n as f64;
+    let xs: Vec<f64> = (0..=n).map(|i| lo + step * i as f64).collect();
+    let fs: Vec<f64> = xs.iter().map(|x| f(*x)).collect();
+    let mut out: Vec<(f64, f64, i32)> = Vec::new();
+    for i in 1..n {
+        let (a, m, b) = (fs[i - 1], fs[i], fs[i + 1]);
+        if !(a.is_finite() && m.is_finite() && b.is_finite()) { continue; }
+        if (m - a).abs().max((m - b).abs()) < 1e-12 { continue; }
+        let kind = if m >= a && m >= b && (m > a || m > b) { 1 }
+            else if m <= a && m <= b && (m < a || m < b) { -1 }
+            else { 0 };
+        if kind == 0 { continue; }
+        let x = golden_extreme(f, xs[i - 1], xs[i + 1], kind > 0);
+        let y = f(x);
+        if !y.is_finite() || x <= lo || x >= hi { continue; }
+        if out.last().map(|(q, _, k)| (x - q).abs() > 1e-7 * (1.0 + x.abs())
+                                      || *k != kind).unwrap_or(true) {
+            out.push((x, y, kind));
+        }
+    }
+    out
+}
+
+/// نقط الانقلاب: تغيّر إشارة المشتقة الثانية العددية (برنت عليها)
+/// مع تحقق فعلي من انقلاب الإشارة حول النقطة.
+fn find_inflections<F: Fn(f64) -> f64>(f: &F, lo: f64, hi: f64)
+    -> Vec<(f64, f64)> {
+    let second = |x: f64| {
+        let h = 1e-3 * (1.0 + x.abs());
+        (f(x + h) - 2.0 * f(x) + f(x - h)) / (h * h)
+    };
+    let n = 1_000usize;
+    let step = (hi - lo) / n as f64;
+    let xs: Vec<f64> = (0..=n).map(|i| lo + step * i as f64).collect();
+    let gs: Vec<f64> = xs.iter().map(|x| second(*x)).collect();
+    let mut pts = Vec::new();
+    for i in 1..n {
+        if gs[i] == 0.0 && gs[i - 1].is_finite() && gs[i + 1].is_finite()
+            && gs[i - 1] != 0.0 && gs[i + 1] != 0.0
+            && (gs[i - 1] < 0.0) != (gs[i + 1] < 0.0)
+            && f(xs[i]).is_finite() {
+            pts.push(xs[i]);
+        }
+    }
+    for i in 0..n {
+        let (ga, gb) = (gs[i], gs[i + 1]);
+        if ga.is_finite() && gb.is_finite() && ga != 0.0 && gb != 0.0
+            && (ga < 0.0) != (gb < 0.0) {
+            if let Some(x) = brent_root(&second, xs[i], xs[i + 1], ga, gb) {
+                let delta = (step / 2.0).max(1e-4);
+                let (gl, gr) = (second(x - delta), second(x + delta));
+                let y = f(x);
+                if y.is_finite() && gl.is_finite() && gr.is_finite()
+                    && (gl < 0.0) != (gr < 0.0) {
+                    pts.push(x);
+                }
+            }
+        }
+    }
+    dedupe_sorted(pts).into_iter().map(|x| (x, f(x))).collect()
+}
+
+// ================= المصفوفات العامة =================
+// حذف جاوسي بارتكاز جزئي بسقف ١٢٨×١٢٨: حل نظام، معكوس، محدد —
+// كلها O(n³) بدل فكّ محدد أسي.
+
+fn check_square(m: &[Vec<f64>], what: &str) -> Result<usize, String> {
     let n = m.len();
     if n == 0 || m.iter().any(|r| r.len() != n) {
-        return Err("المحدد لمصفوفة مربعة فقط".into());
+        return Err(format!("«{}» تحتاج مصفوفة مربعة", what));
     }
-    Ok(match n {
-        1 => m[0][0],
-        2 => m[0][0] * m[1][1] - m[0][1] * m[1][0],
-        _ => {
-            let mut det = 0.0;
-            for j in 0..n {
-                let minor: Vec<Vec<f64>> = m[1..].iter().map(|r|
-                    r.iter().enumerate().filter(|(k, _)| *k != j)
-                        .map(|(_, v)| *v).collect()).collect();
-                det += (if j % 2 == 0 { 1.0 } else { -1.0 }) * m[0][j]
-                    * determinant(&minor)?;
-            }
-            det
+    if n > MAX_MATRIX_DIM {
+        return Err(format!(
+            "«{}» بسقف {}×{} لحماية ذاكرة الجهاز (وصلت {}×{})",
+            what, MAX_MATRIX_DIM, MAX_MATRIX_DIM, n, n));
+    }
+    if m.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(format!("«{}» تحتاج عناصر منتهية", what));
+    }
+    Ok(n)
+}
+fn matrix_scale(m: &[Vec<f64>]) -> f64 {
+    m.iter().flatten().map(|v| v.abs()).fold(0.0, f64::max)
+}
+
+/// حل أ س = ب بالحذف الجاوسي مع الارتكاز الجزئي
+fn solve_linear(m: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, String> {
+    let n = check_square(m, "حل_نظام")?;
+    if b.len() != n {
+        return Err(format!(
+            "«حل_نظام»: المتجه {} مركبة والمصفوفة {}×{}",
+            b.len(), n, n));
+    }
+    if b.iter().any(|v| !v.is_finite()) {
+        return Err("«حل_نظام» يحتاج متجهًا منتهيًا".into());
+    }
+    let scale = matrix_scale(m).max(1e-300);
+    let mut a: Vec<Vec<f64>> = m.iter().zip(b).map(|(row, bi)| {
+        let mut r = row.clone(); r.push(*bi); r
+    }).collect();
+    for col in 0..n {
+        let piv = (col..n).max_by(|&i, &j|
+            a[i][col].abs().total_cmp(&a[j][col].abs())).unwrap();
+        if a[piv][col].abs() <= 1e-12 * scale {
+            return Err("المصفوفة منفردة (محددها صفر تقريبًا) فلا حل وحيد للنظام".into());
         }
+        a.swap(col, piv);
+        for row in col + 1..n {
+            let factor = a[row][col] / a[col][col];
+            if factor != 0.0 {
+                for k in col..=n { a[row][k] -= factor * a[col][k]; }
+            }
+        }
+    }
+    let mut x = vec![0.0; n];
+    for i in (0..n).rev() {
+        let mut sum = a[i][n];
+        for k in i + 1..n { sum -= a[i][k] * x[k]; }
+        x[i] = sum / a[i][i];
+    }
+    Ok(x)
+}
+
+/// محدد مصفوفة مربعة بتحليل LU مع ارتكاز جزئي (حتى ١٢٨×١٢٨)
+fn determinant(m: &[Vec<f64>]) -> Result<f64, String> {
+    let n = check_square(m, "محدد")?;
+    let scale = matrix_scale(m);
+    if scale == 0.0 { return Ok(0.0); }
+    let mut a = m.to_vec();
+    let mut det = 1.0f64;
+    for col in 0..n {
+        let piv = (col..n).max_by(|&i, &j|
+            a[i][col].abs().total_cmp(&a[j][col].abs())).unwrap();
+        if a[piv][col].abs() <= 1e-14 * scale { return Ok(0.0); }
+        if piv != col { a.swap(col, piv); det = -det; }
+        det *= a[col][col];
+        for row in col + 1..n {
+            let factor = a[row][col] / a[col][col];
+            if factor != 0.0 {
+                for k in col..n { a[row][k] -= factor * a[col][k]; }
+            }
+        }
+    }
+    Ok(det)
+}
+
+/// المعكوس الضربي بجاوس-جوردان مع ارتكاز جزئي (حتى ١٢٨×١٢٨)
+fn matrix_inverse(m: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, String> {
+    let n = check_square(m, "معكوس")?;
+    let scale = matrix_scale(m).max(1e-300);
+    let mut a: Vec<Vec<f64>> = m.iter().enumerate().map(|(i, row)| {
+        let mut r = row.clone();
+        r.extend((0..n).map(|j| if i == j { 1.0 } else { 0.0 }));
+        r
+    }).collect();
+    for col in 0..n {
+        let piv = (col..n).max_by(|&i, &j|
+            a[i][col].abs().total_cmp(&a[j][col].abs())).unwrap();
+        if a[piv][col].abs() <= 1e-12 * scale {
+            return Err("المصفوفة منفردة (محددها صفر) فلا معكوس ضربي لها".into());
+        }
+        a.swap(col, piv);
+        let pivot = a[col][col];
+        for k in 0..2 * n { a[col][k] /= pivot; }
+        for row in 0..n {
+            if row != col && a[row][col] != 0.0 {
+                let factor = a[row][col];
+                for k in 0..2 * n { a[row][k] -= factor * a[col][k]; }
+            }
+        }
+    }
+    Ok(a.into_iter().map(|r| r[n..].to_vec()).collect())
+}
+
+// ================= الاشتقاق والتبسيط الرمزي =================
+// اشتقاق دقيق (سلسلة/ضرب/قسمة/قوى/مثلثية/أسية/لوغاريتمية) وتبسيط
+// أساسي منضبط: طيّ ثوابت دقيق بالكسور، تجميع حدود متشابهة، اختصار
+// قوى صفرية/واحدية، فك أقواس بسيطة — بسقف ٥٠٠٠ عقدة ضد الانتفاخ.
+// لا تكامل رمزي عام (قرار خارطة الطريق)؛ التكامل عددي تكيفي.
+
+fn expr_nodes(e: &Expr) -> usize {
+    let mut count = 0usize;
+    let mut stack = vec![e];
+    while let Some(x) = stack.pop() {
+        count += 1;
+        if count > MAX_SYM_NODES { return count; }
+        match x {
+            Expr::Unary(_, a) => stack.push(a),
+            Expr::Binary(_, a, b) | Expr::Range(a, b)
+            | Expr::Equation(a, b) | Expr::Inequality(a, b, _) => {
+                stack.push(a); stack.push(b);
+            }
+            Expr::Call(_, args) => stack.extend(args.iter()),
+            Expr::Method(o, _, args) => {
+                stack.push(o); stack.extend(args.iter());
+            }
+            Expr::Vector(items) => stack.extend(items.iter()),
+            _ => {}
+        }
+    }
+    count
+}
+fn check_sym_nodes(e: &Expr) -> Result<(), String> {
+    if expr_nodes(e) > MAX_SYM_NODES {
+        Err(format!(
+            "التعبير الرمزي تجاوز سقف {} عقدة (انتفاخ تعابير)؛ بسّطه أو قسّمه",
+            MAX_SYM_NODES))
+    } else { Ok(()) }
+}
+
+fn const_pair(e: &Expr) -> Option<(i64, i64)> {
+    match e {
+        Expr::Rational(n, d) | Expr::Decimal(n, d) => Some((*n, *d)),
+        Expr::Num(n) if n.is_finite() && n.fract() == 0.0
+            && n.abs() <= 9_007_199_254_740_992.0 => Some((*n as i64, 1)),
+        _ => None,
+    }
+}
+fn const_f64(e: &Expr) -> Option<f64> {
+    match e {
+        Expr::Rational(n, d) | Expr::Decimal(n, d) =>
+            Some(*n as f64 / *d as f64),
+        Expr::Num(n) => Some(*n),
+        _ => None,
+    }
+}
+fn const_expr_pair(n: i128, d: i128) -> Expr {
+    match rational_pair(n, d) {
+        Some((a, b)) => Expr::Rational(a, b),
+        None => Expr::Num(n as f64 / d as f64),
+    }
+}
+fn bin(op: &str, a: Expr, b: Expr) -> Expr {
+    Expr::Binary(op.into(), Box::new(a), Box::new(b))
+}
+fn call1(name: &str, a: Expr) -> Expr {
+    Expr::Call(name.into(), vec![a])
+}
+
+/// معامل حد: كسر دقيق إن أمكن وإلا f64
+#[derive(Clone, Copy)]
+struct Coeff { exact: Option<(i64, i64)>, val: f64 }
+impl Coeff {
+    fn one() -> Self { Coeff { exact: Some((1, 1)), val: 1.0 } }
+    fn from_pair(p: (i64, i64)) -> Self {
+        Coeff { exact: Some(p), val: p.0 as f64 / p.1 as f64 }
+    }
+    fn from_f64(v: f64) -> Self {
+        let exact = if v.is_finite() && v.fract() == 0.0
+            && v.abs() <= 9_007_199_254_740_992.0 {
+            Some((v as i64, 1))
+        } else { None };
+        Coeff { exact, val: v }
+    }
+    fn is_zero(&self) -> bool { self.val == 0.0 }
+    fn is_one(&self) -> bool { self.val == 1.0 }
+    fn neg(self) -> Self {
+        Coeff { exact: self.exact.and_then(|(n, d)| n.checked_neg().map(|m| (m, d))),
+                val: -self.val }
+    }
+    fn add(self, o: Coeff) -> Self {
+        let exact = match (self.exact, o.exact) {
+            (Some((a, b)), Some((c, d))) =>
+                rational_pair(a as i128 * d as i128 + c as i128 * b as i128,
+                              b as i128 * d as i128),
+            _ => None,
+        };
+        Coeff { exact, val: self.val + o.val }
+    }
+    fn mul(self, o: Coeff) -> Self {
+        let exact = match (self.exact, o.exact) {
+            (Some((a, b)), Some((c, d))) =>
+                rational_pair(a as i128 * c as i128, b as i128 * d as i128),
+            _ => None,
+        };
+        Coeff { exact, val: self.val * o.val }
+    }
+    fn div(self, o: Coeff) -> Self {
+        let exact = match (self.exact, o.exact) {
+            (Some((a, b)), Some((c, d))) if c != 0 =>
+                rational_pair(a as i128 * d as i128, b as i128 * c as i128),
+            _ => None,
+        };
+        Coeff { exact, val: self.val / o.val }
+    }
+    fn expr(&self) -> Expr {
+        match self.exact {
+            Some((n, d)) => Expr::Rational(n, d),
+            None => Expr::Num(self.val),
+        }
+    }
+}
+
+/// فصل معامل حد عن باقيه: ٣س² -> (٣، س²)، س/٢ -> (١/٢، س)
+fn split_coeff(e: &Expr) -> (Coeff, Option<Expr>) {
+    if let Some(p) = const_pair(e) { return (Coeff::from_pair(p), None); }
+    if let Some(v) = const_f64(e) { return (Coeff::from_f64(v), None); }
+    match e {
+        Expr::Unary(op, a) if op == "-" => {
+            let (c, rest) = split_coeff(a);
+            (c.neg(), rest)
+        }
+        Expr::Binary(op, a, b) if op == "×" => {
+            let (ca, ra) = split_coeff(a);
+            let (cb, rb) = split_coeff(b);
+            let rest = match (ra, rb) {
+                (None, None) => None,
+                (Some(x), None) => Some(x),
+                (None, Some(x)) => Some(x),
+                (Some(x), Some(y)) => Some(bin("×", x, y)),
+            };
+            (ca.mul(cb), rest)
+        }
+        Expr::Binary(op, a, b) if op == "÷" => {
+            if let Some(d) = const_f64(b) {
+                if d != 0.0 {
+                    let (c, rest) = split_coeff(a);
+                    let dc = match const_pair(b) {
+                        Some(p) => Coeff::from_pair(p),
+                        None => Coeff::from_f64(d),
+                    };
+                    return (c.div(dc), rest);
+                }
+            }
+            (Coeff::one(), Some(e.clone()))
+        }
+        _ => (Coeff::one(), Some(e.clone())),
+    }
+}
+fn coeff_term(c: Coeff, rest: Option<Expr>) -> Expr {
+    match rest {
+        None => c.expr(),
+        Some(r) if c.is_one() => r,
+        Some(r) if c.val == -1.0 => Expr::Unary("-".into(), Box::new(r)),
+        Some(r) => bin("×", c.expr(), r),
+    }
+}
+fn flatten_add(e: &Expr, sign: f64, out: &mut Vec<(f64, Expr)>) {
+    match e {
+        Expr::Binary(op, a, b) if op == "+" => {
+            flatten_add(a, sign, out); flatten_add(b, sign, out);
+        }
+        Expr::Binary(op, a, b) if op == "-" => {
+            flatten_add(a, sign, out); flatten_add(b, -sign, out);
+        }
+        Expr::Unary(op, a) if op == "-" => flatten_add(a, -sign, out),
+        _ => out.push((sign, e.clone())),
+    }
+}
+fn flatten_mul(e: &Expr, out: &mut Vec<Expr>) {
+    match e {
+        Expr::Binary(op, a, b) if op == "×" => {
+            flatten_mul(a, out); flatten_mul(b, out);
+        }
+        _ => out.push(e.clone()),
+    }
+}
+
+fn simplify_expr(e: &Expr, degrees: bool) -> Expr {
+    match e {
+        Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Var(_) => e.clone(),
+        Expr::Rational(n, d) => const_expr_pair(*n as i128, *d as i128),
+        Expr::Decimal(n, d) => Expr::Decimal(*n, *d),
+        Expr::Vector(items) => Expr::Vector(
+            items.iter().map(|x| simplify_expr(x, degrees)).collect()),
+        Expr::Range(a, b) => Expr::Range(
+            Box::new(simplify_expr(a, degrees)),
+            Box::new(simplify_expr(b, degrees))),
+        Expr::Equation(a, b) => Expr::Equation(
+            Box::new(simplify_expr(a, degrees)),
+            Box::new(simplify_expr(b, degrees))),
+        Expr::Inequality(a, b, op) => Expr::Inequality(
+            Box::new(simplify_expr(a, degrees)),
+            Box::new(simplify_expr(b, degrees)), op.clone()),
+        Expr::Method(o, name, args) => Expr::Method(
+            Box::new(simplify_expr(o, degrees)), name.clone(),
+            args.iter().map(|x| simplify_expr(x, degrees)).collect()),
+        Expr::Unary(op, a) => {
+            let a = simplify_expr(a, degrees);
+            match op.as_str() {
+                "-" => {
+                    if let Some(p) = const_pair(&a) {
+                        return const_expr_pair(-(p.0 as i128), p.1 as i128);
+                    }
+                    if let Some(v) = const_f64(&a) { return Expr::Num(-v); }
+                    if let Expr::Unary(o2, inner) = &a {
+                        if o2 == "-" { return (**inner).clone(); }
+                    }
+                    // -(س+١) = -س-١ عبر تجميع الحدود
+                    simplify_expr(&bin("-", Expr::Rational(0, 1), a), degrees)
+                }
+                "درجه" if !degrees => {
+                    if let Some(v) = const_f64(&a) {
+                        Expr::Num(v * std::f64::consts::PI / 180.0)
+                    } else { Expr::Unary(op.clone(), Box::new(a)) }
+                }
+                "راديان" if degrees => {
+                    if let Some(v) = const_f64(&a) {
+                        Expr::Num(v * 180.0 / std::f64::consts::PI)
+                    } else { Expr::Unary(op.clone(), Box::new(a)) }
+                }
+                "درجه" | "راديان" => a,
+                _ => Expr::Unary(op.clone(), Box::new(a)),
+            }
+        }
+        Expr::Binary(op, a, b) => {
+            let a = simplify_expr(a, degrees);
+            let b = simplify_expr(b, degrees);
+            match op.as_str() {
+                "+" | "-" => simplify_sum(&bin(op, a, b), degrees),
+                "×" => simplify_product(&[a, b], degrees),
+                "÷" => simplify_quotient(a, b, degrees),
+                "^" => simplify_power(a, b, degrees),
+                _ => bin(op, a, b),
+            }
+        }
+        Expr::Call(name, args) => {
+            let args: Vec<Expr> = args.iter()
+                .map(|x| simplify_expr(x, degrees)).collect();
+            if args.len() == 1 {
+                let a = &args[0];
+                // هويات أسية/لوغاريتمية آمنة المجال
+                match (name.as_str(), a) {
+                    ("لو_ه" | "ln", Expr::Call(n2, inner))
+                        if ["اس", "اسي", "exp"].contains(&n2.as_str())
+                            && inner.len() == 1 =>
+                        return inner[0].clone(),
+                    ("اس" | "اسي" | "exp", Expr::Call(n2, inner))
+                        if ["لو_ه", "ln"].contains(&n2.as_str())
+                            && inner.len() == 1 =>
+                        return inner[0].clone(),
+                    ("مقياس" | "مطلق" | "abs", Expr::Unary(o2, inner))
+                        if o2 == "-" =>
+                        return call1(name, (**inner).clone()),
+                    _ => {}
+                }
+                if let Some(v) = const_f64(a) {
+                    let rad = if degrees { v * std::f64::consts::PI / 180.0 }
+                        else { v };
+                    let folded = match name.as_str() {
+                        "جا" | "sin" => Some(rad.sin()),
+                        "جتا" | "cos" => Some(rad.cos()),
+                        "ظا" | "tan" => Some(rad.tan()),
+                        "قا" => Some(1.0 / rad.cos()),
+                        "قتا" => Some(1.0 / rad.sin()),
+                        "ظتا" => Some(1.0 / rad.tan()),
+                        "جذر" | "sqrt" if v >= 0.0 => {
+                            if let Some((n, d)) = const_pair(a) {
+                                let (sn, sd) = ((n as f64).sqrt(), (d as f64).sqrt());
+                                if sn.fract() == 0.0 && sd.fract() == 0.0 && n >= 0 {
+                                    return const_expr_pair(sn as i128, sd as i128);
+                                }
+                            }
+                            Some(v.sqrt())
+                        }
+                        "لو" | "log" if v > 0.0 => Some(v.log10()),
+                        "لو_ه" | "ln" if v > 0.0 => Some(v.ln()),
+                        "اس" | "اسي" | "exp" => Some(v.exp()),
+                        "مقياس" | "مطلق" | "abs" => {
+                            if let Some((n, d)) = const_pair(a) {
+                                return const_expr_pair((n as i128).abs(), d as i128);
+                            }
+                            Some(v.abs())
+                        }
+                        _ => None,
+                    };
+                    if let Some(v) = folded {
+                        if v.is_finite() {
+                            // قيم خاصة دقيقة: جا(٠)=٠، لو_ه(١)=٠، اس(٠)=١
+                            if v == 0.0 { return Expr::Rational(0, 1); }
+                            if v == 1.0 { return Expr::Rational(1, 1); }
+                            if v == -1.0 { return Expr::Rational(-1, 1); }
+                            return Expr::Num(v);
+                        }
+                    }
+                }
+            }
+            Expr::Call(name.clone(), args)
+        }
+    }
+}
+
+fn simplify_sum(e: &Expr, degrees: bool) -> Expr {
+    let mut flat = Vec::new();
+    flatten_add(e, 1.0, &mut flat);
+    // تجميع الحدود المتشابهة مع حفظ ترتيب أول ظهور
+    let mut terms: Vec<(Coeff, Option<Expr>)> = Vec::new();
+    let mut work = std::collections::VecDeque::from(flat);
+    while let Some((sign, term0)) = work.pop_front() {
+        let term = simplify_expr(&term0, degrees);
+        // حدّ فُكّ قوسه إلى مجموع: أعد إدخال حدوده لتتجمع المتشابهات
+        if matches!(&term, Expr::Binary(op, ..) if op == "+" || op == "-") {
+            let mut sub = Vec::new();
+            flatten_add(&term, sign, &mut sub);
+            for item in sub.into_iter().rev() { work.push_front(item); }
+            continue;
+        }
+        let (mut c, rest) = split_coeff(&term);
+        if sign < 0.0 { c = c.neg(); }
+        let key = rest.as_ref().map(|r| format!("{:?}", r));
+        if let Some(slot) = terms.iter_mut().find(|(_, r)|
+            r.as_ref().map(|x| format!("{:?}", x)) == key) {
+            slot.0 = slot.0.add(c);
+        } else {
+            terms.push((c, rest));
+        }
+    }
+    terms.retain(|(c, _)| !c.is_zero());
+    if terms.is_empty() { return Expr::Rational(0, 1); }
+    // الثابت أخيرًا كعادة كتابة كثيرات الحدود
+    terms.sort_by_key(|(_, rest)| rest.is_none());
+    let mut out: Option<Expr> = None;
+    for (c, rest) in terms {
+        let term = coeff_term(
+            if c.val < 0.0 { c.neg() } else { c }, rest);
+        out = Some(match out {
+            None => if c.val < 0.0 {
+                match term {
+                    Expr::Unary(_, inner) => Expr::Unary("-".into(), inner),
+                    t => Expr::Unary("-".into(), Box::new(t)),
+                }
+            } else { term },
+            Some(acc) => bin(if c.val < 0.0 { "-" } else { "+" }, acc, term),
+        });
+    }
+    out.unwrap_or(Expr::Rational(0, 1))
+}
+
+fn simplify_product(factors0: &[Expr], degrees: bool) -> Expr {
+    let mut flat = Vec::new();
+    for f in factors0 { flatten_mul(f, &mut flat); }
+    let factors: Vec<Expr> = flat.iter()
+        .map(|f| simplify_expr(f, degrees)).collect();
+    if factors.iter().any(|f| const_f64(f) == Some(0.0)) {
+        return Expr::Rational(0, 1);
+    }
+    // فك قوس بسيط: عامل مجموع × باقٍ صغير (بسقف يمنع الانتفاخ)
+    if let Some(pos) = factors.iter().position(|f|
+        matches!(f, Expr::Binary(op, ..) if op == "+" || op == "-")) {
+        let mut terms = Vec::new();
+        flatten_add(&factors[pos], 1.0, &mut terms);
+        let rest: Vec<Expr> = factors.iter().enumerate()
+            .filter(|(i, _)| *i != pos).map(|(_, f)| f.clone()).collect();
+        let rest_nodes: usize = rest.iter().map(expr_nodes).sum();
+        if terms.len() <= 4 && rest_nodes <= 60 {
+            let expanded: Vec<Expr> = terms.iter().map(|(sign, t)| {
+                let mut fs = rest.clone();
+                fs.push(if *sign < 0.0 {
+                    Expr::Unary("-".into(), Box::new(t.clone()))
+                } else { t.clone() });
+                simplify_product(&fs, degrees)
+            }).collect();
+            let sum = expanded.into_iter().reduce(|a, b| bin("+", a, b))
+                .unwrap_or(Expr::Rational(0, 1));
+            return simplify_sum(&sum, degrees);
+        }
+    }
+    let mut coeff = Coeff::one();
+    // تجميع قوى الأساس نفسه: س × س² = س³
+    let mut powers: Vec<(Expr, Coeff)> = Vec::new();
+    for f in &factors {
+        if let Some(p) = const_pair(f) {
+            coeff = coeff.mul(Coeff::from_pair(p));
+            continue;
+        }
+        if let Some(v) = const_f64(f) {
+            coeff = coeff.mul(Coeff::from_f64(v));
+            continue;
+        }
+        let (base, exp) = match f {
+            Expr::Binary(op, a, b) if op == "^" && const_f64(b).is_some() => {
+                let e = match const_pair(b) {
+                    Some(p) => Coeff::from_pair(p),
+                    None => Coeff::from_f64(const_f64(b).unwrap()),
+                };
+                ((**a).clone(), e)
+            }
+            Expr::Unary(op, a) if op == "-" => {
+                coeff = coeff.neg();
+                ((**a).clone(), Coeff::one())
+            }
+            _ => (f.clone(), Coeff::one()),
+        };
+        if let Some(slot) = powers.iter_mut()
+            .find(|(b, _)| format!("{:?}", b) == format!("{:?}", base)) {
+            slot.1 = slot.1.add(exp);
+        } else {
+            powers.push((base, exp));
+        }
+    }
+    if coeff.is_zero() { return Expr::Rational(0, 1); }
+    powers.retain(|(_, e)| !e.is_zero());
+    if powers.is_empty() { return coeff.expr(); }
+    let mut parts: Vec<Expr> = Vec::new();
+    if !coeff.is_one() && coeff.val != -1.0 { parts.push(coeff.expr()); }
+    for (base, exp) in powers {
+        parts.push(if exp.is_one() { base }
+                   else { bin("^", base, exp.expr()) });
+    }
+    let product = parts.into_iter().reduce(|a, b| bin("×", a, b))
+        .unwrap_or(Expr::Rational(1, 1));
+    if coeff.val == -1.0 {
+        Expr::Unary("-".into(), Box::new(product))
+    } else { product }
+}
+
+fn simplify_quotient(a: Expr, b: Expr, degrees: bool) -> Expr {
+    if const_f64(&a) == Some(0.0) { return Expr::Rational(0, 1); }
+    if const_f64(&b) == Some(1.0) { return a; }
+    if let (Some((n1, d1)), Some((n2, d2))) = (const_pair(&a), const_pair(&b)) {
+        if n2 != 0 {
+            return const_expr_pair(n1 as i128 * d2 as i128,
+                                   d1 as i128 * n2 as i128);
+        }
+    }
+    if let (Some(x), Some(y)) = (const_f64(&a), const_f64(&b)) {
+        if y != 0.0 { return Expr::Num(x / y); }
+    }
+    // اختصار المعاملات: (٢س)/(٤ص) = س/(٢ص)
+    let (ca, ra) = split_coeff(&a);
+    let (cb, rb) = split_coeff(&b);
+    if cb.val != 0.0 {
+        let power_of = |e: &Option<Expr>| -> Option<(Expr, Coeff)> {
+            match e {
+                Some(Expr::Binary(op, base, exp)) if op == "^"
+                    && const_f64(exp).is_some() => Some(((**base).clone(),
+                        match const_pair(exp) {
+                            Some(p) => Coeff::from_pair(p),
+                            None => Coeff::from_f64(const_f64(exp).unwrap()),
+                        })),
+                Some(other) => Some((other.clone(), Coeff::one())),
+                None => None,
+            }
+        };
+        if let (Some((ba, ea)), Some((bb, eb))) =
+            (power_of(&ra), power_of(&rb)) {
+            if format!("{:?}", ba) == format!("{:?}", bb) {
+                let c = ca.div(cb);
+                let e = ea.add(eb.neg());
+                if e.is_zero() { return c.expr(); }
+                if e.val < 0.0 {
+                    let pos = e.neg();
+                    let den = if pos.is_one() { ba }
+                        else { bin("^", ba, pos.expr()) };
+                    return bin("÷", c.expr(), den);
+                }
+                let base = if e.is_one() { ba }
+                    else { bin("^", ba, e.expr()) };
+                return coeff_term(c, Some(base));
+            }
+        }
+    }
+    if cb.val != 0.0 && (!ca.is_one() || !cb.is_one()) {
+        let c = ca.div(cb);
+        let num = coeff_term(c, ra);
+        return match rb {
+            None => num,
+            // بلا إعادة تبسيط: المعاملات استُخرجت أصلًا (منع دوران)
+            Some(den) => { let _ = degrees; bin("÷", num, den) }
+        };
+    }
+    bin("÷", a, b)
+}
+
+fn simplify_power(a: Expr, b: Expr, degrees: bool) -> Expr {
+    if const_f64(&b) == Some(0.0) { return Expr::Rational(1, 1); }
+    if const_f64(&b) == Some(1.0) { return a; }
+    if const_f64(&a) == Some(0.0) {
+        if const_f64(&b).map(|v| v > 0.0).unwrap_or(false) {
+            return Expr::Rational(0, 1);
+        }
+    }
+    if const_f64(&a) == Some(1.0) { return Expr::Rational(1, 1); }
+    if let (Some((n, d)), Some((en, ed))) = (const_pair(&a), const_pair(&b)) {
+        if ed == 1 && (-64..=64).contains(&en) {
+            let e = en.unsigned_abs() as u32;
+            if let (Some(pn), Some(pd)) =
+                ((n as i128).checked_pow(e), (d as i128).checked_pow(e)) {
+                return if en < 0 { const_expr_pair(pd, pn) }
+                       else { const_expr_pair(pn, pd) };
+            }
+        }
+    }
+    if let (Some(x), Some(y)) = (const_f64(&a), const_f64(&b)) {
+        let v = x.powf(y);
+        if v.is_finite() { return Expr::Num(v); }
+    }
+    // (س²)³ = س⁶ للأسس الصحيحة
+    if let Expr::Binary(op, inner, e1) = &a {
+        if op == "^" {
+            if let (Some(p), Some(q)) = (const_pair(e1), const_pair(&b)) {
+                if p.1 == 1 && q.1 == 1 {
+                    return simplify_power((**inner).clone(),
+                        const_expr_pair(p.0 as i128 * q.0 as i128, 1), degrees);
+                }
+            }
+        }
+    }
+    // فك (س+١)²..⁴ فقط
+    if let Some((en, 1)) = const_pair(&b) {
+        if (2..=4).contains(&en)
+            && matches!(&a, Expr::Binary(op, ..) if op == "+" || op == "-") {
+            let factors: Vec<Expr> = (0..en).map(|_| a.clone()).collect();
+            return simplify_product(&factors, degrees);
+        }
+        // (٢س)² = ٤س² و(س/٢)² = س²/٤
+        if (-8..=8).contains(&en) && en != 0 {
+            if let Expr::Binary(op, x, y) = &a {
+                if op == "×" || op == "÷" {
+                    let px = simplify_power((**x).clone(), b.clone(), degrees);
+                    let py = simplify_power((**y).clone(), b.clone(), degrees);
+                    return simplify_expr(&bin(op, px, py), degrees);
+                }
+            }
+        }
+    }
+    bin("^", a, b)
+}
+
+/// متغير الاشتقاق: س إن وُجدت، وإلا θ، وإلا س
+fn derivative_var(e: &Expr) -> &'static str {
+    let mut used = HashSet::new();
+    vars_used(e, &mut used);
+    if used.contains("س") || !used.contains("θ") { "س" } else { "θ" }
+}
+
+fn derivative_expr(e: &Expr, var: &str, degrees: bool)
+    -> Result<Expr, String> {
+    let d = |x: &Expr| derivative_expr(x, var, degrees);
+    let one = || Expr::Rational(1, 1);
+    let zero = || Expr::Rational(0, 1);
+    // عامل تحويل الدرجات في مشتقات المثلثية
+    let deg_factor = if degrees {
+        Expr::Num(std::f64::consts::PI / 180.0)
+    } else { one() };
+    let inv_deg_factor = if degrees {
+        Expr::Num(180.0 / std::f64::consts::PI)
+    } else { one() };
+    Ok(match e {
+        Expr::Num(_) | Expr::Rational(..) | Expr::Decimal(..)
+        | Expr::Str(_) | Expr::Bool(_) =>
+            zero(),
+        Expr::Var(name) => if name == var { one() } else { zero() },
+        Expr::Unary(op, a) => match op.as_str() {
+            "-" => Expr::Unary("-".into(), Box::new(d(a)?)),
+            "درجه" => {
+                let f = if degrees { one() }
+                    else { Expr::Num(std::f64::consts::PI / 180.0) };
+                bin("×", f, d(a)?)
+            }
+            "راديان" => {
+                let f = if degrees {
+                    Expr::Num(180.0 / std::f64::consts::PI)
+                } else { one() };
+                bin("×", f, d(a)?)
+            }
+            _ => return Err(format!("لا اشتقاق رمزي لعامل «{}»", op)),
+        },
+        Expr::Binary(op, a, b) => match op.as_str() {
+            "+" | "-" => bin(op, d(a)?, d(b)?),
+            "×" => bin("+",
+                bin("×", d(a)?, (**b).clone()),
+                bin("×", (**a).clone(), d(b)?)),
+            "÷" => bin("÷",
+                bin("-",
+                    bin("×", d(a)?, (**b).clone()),
+                    bin("×", (**a).clone(), d(b)?)),
+                bin("^", (**b).clone(), Expr::Rational(2, 1))),
+            "^" => {
+                if let Some(v) = const_f64(b) {
+                    // قاعدة القوة: ن × أ^(ن-١) × أ'
+                    let coeff = match const_pair(b) {
+                        Some((n, dd)) => const_expr_pair(n as i128, dd as i128),
+                        None => Expr::Num(v),
+                    };
+                    let exp = match const_pair(b) {
+                        Some((n, dd)) =>
+                            const_expr_pair(n as i128 - dd as i128, dd as i128),
+                        None => Expr::Num(v - 1.0),
+                    };
+                    bin("×", bin("×", coeff, bin("^", (**a).clone(), exp)), d(a)?)
+                } else if let Some(u) = const_f64(a) {
+                    if u <= 0.0 {
+                        return Err("اشتقاق أساس ثابت يحتاج أساسًا موجبًا".into());
+                    }
+                    bin("×", bin("×", e.clone(), Expr::Num(u.ln())), d(b)?)
+                } else {
+                    // أ^ب العامة: أ^ب × (ب' لو_هـ(أ) + ب أ'/أ)
+                    bin("×", e.clone(), bin("+",
+                        bin("×", d(b)?, call1("لو_ه", (**a).clone())),
+                        bin("÷", bin("×", (**b).clone(), d(a)?),
+                            (**a).clone())))
+                }
+            }
+            _ => return Err(format!(
+                "لا اشتقاق رمزي لعملية «{}»؛ الاشتقاق لتعابير عددية في {}", op, var)),
+        },
+        Expr::Call(name, args) => {
+            if args.len() != 1 {
+                return Err(format!("«{}» في الاشتقاق الرمزي بمعامل واحد", name));
+            }
+            let u = &args[0];
+            let du = d(u)?;
+            let chain = |core: Expr| bin("×", core, du.clone());
+            match name.as_str() {
+                "جا" | "sin" => chain(bin("×", deg_factor, call1("جتا", u.clone()))),
+                "جتا" | "cos" => chain(bin("×", deg_factor,
+                    Expr::Unary("-".into(), Box::new(call1("جا", u.clone()))))),
+                "ظا" | "tan" => chain(bin("×", deg_factor,
+                    bin("^", call1("قا", u.clone()), Expr::Rational(2, 1)))),
+                "قا" => chain(bin("×", deg_factor,
+                    bin("×", call1("قا", u.clone()), call1("ظا", u.clone())))),
+                "قتا" => chain(bin("×", deg_factor,
+                    Expr::Unary("-".into(), Box::new(
+                        bin("×", call1("قتا", u.clone()),
+                            call1("ظتا", u.clone())))))),
+                "ظتا" => chain(bin("×", deg_factor,
+                    Expr::Unary("-".into(), Box::new(
+                        bin("^", call1("قتا", u.clone()),
+                            Expr::Rational(2, 1)))))),
+                "معكوس_جا" | "قوس_جا" | "جا_عكسيه" => chain(bin("×",
+                    inv_deg_factor,
+                    bin("÷", one(), call1("جذر",
+                        bin("-", one(),
+                            bin("^", u.clone(), Expr::Rational(2, 1))))))),
+                "معكوس_جتا" | "قوس_جتا" | "جتا_عكسيه" => chain(bin("×",
+                    inv_deg_factor,
+                    Expr::Unary("-".into(), Box::new(
+                        bin("÷", one(), call1("جذر",
+                            bin("-", one(),
+                                bin("^", u.clone(), Expr::Rational(2, 1))))))))),
+                "معكوس_ظا" | "قوس_ظا" | "ظا_عكسيه" => chain(bin("×",
+                    inv_deg_factor,
+                    bin("÷", one(),
+                        bin("+", one(),
+                            bin("^", u.clone(), Expr::Rational(2, 1)))))),
+                "جذر" | "sqrt" => bin("÷", du,
+                    bin("×", Expr::Rational(2, 1), call1("جذر", u.clone()))),
+                "لو_ه" | "ln" => bin("÷", du, u.clone()),
+                "لو" | "log" => bin("÷", du,
+                    bin("×", u.clone(),
+                        Expr::Num(std::f64::consts::LN_10))),
+                "اس" | "اسي" | "exp" => chain(call1("اس", u.clone())),
+                "مقياس" | "مطلق" | "abs" =>
+                    bin("×", bin("÷", u.clone(), call1("مقياس", u.clone())), du),
+                _ => return Err(format!(
+                    "لا قاعدة اشتقاق رمزي للدالة «{}» بعد", name)),
+            }
+        }
+        _ => return Err("الاشتقاق الرمزي لتعابير عددية في س فقط".into()),
     })
 }
 
-/// المعكوس الضربي لمصفوفة مربعة (٢×٢ و٣×٣) بطريقة المصفوفة المرافقة
-fn matrix_inverse(m: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, String> {
-    let n = m.len();
-    if n == 0 || n > 3 || m.iter().any(|r| r.len() != n) {
-        return Err("المعكوس الضربي لمصفوفة مربعة ٢×٢ أو ٣×٣".into());
+/// اشتقاق + تبسيط مع سقف العقد قبلًا وبعدًا
+fn symbolic_derivative(e: &Expr, degrees: bool) -> Result<Expr, String> {
+    check_sym_nodes(e)?;
+    let var = derivative_var(e);
+    let raw = derivative_expr(e, var, degrees)?;
+    check_sym_nodes(&raw)?;
+    let out = simplify_expr(&raw, degrees);
+    check_sym_nodes(&out)?;
+    Ok(out)
+}
+fn symbolic_simplify(e: &Expr, degrees: bool) -> Result<Expr, String> {
+    check_sym_nodes(e)?;
+    let out = simplify_expr(e, degrees);
+    check_sym_nodes(&out)?;
+    Ok(out)
+}
+
+// ---------- طباعة تعبير رمزي ----------
+fn expr_prec(e: &Expr) -> u8 {
+    match e {
+        Expr::Binary(op, ..) => match op.as_str() {
+            "+" | "-" => 1,
+            "×" | "÷" => 2,
+            "^" => 4,
+            _ => 0,
+        },
+        Expr::Unary(..) => 3,
+        _ => 5,
     }
-    let det = determinant(m)?;
-    if det.abs() < 1e-12 {
-        return Err("المصفوفة منفردة (محددها صفر) فلا معكوس ضربي لها".into());
-    }
-    if n == 1 { return Ok(vec![vec![1.0 / m[0][0]]]); }
-    let mut inv = vec![vec![0.0; n]; n];
-    for i in 0..n {
-        for j in 0..n {
-            let minor: Vec<Vec<f64>> = m.iter().enumerate()
-                .filter(|(r, _)| *r != j)
-                .map(|(_, row)| row.iter().enumerate()
-                    .filter(|(c, _)| *c != i).map(|(_, v)| *v).collect())
-                .collect();
-            let cofactor = (if (i + j) % 2 == 0 { 1.0 } else { -1.0 })
-                * determinant(&minor)?;
-            inv[i][j] = cofactor / det;
+}
+fn superscript(n: i64) -> Option<String> {
+    if !(-9..=99).contains(&n) { return None; }
+    let map = |d: char| match d {
+        '0' => '⁰', '1' => '¹', '2' => '²', '3' => '³', '4' => '⁴',
+        '5' => '⁵', '6' => '⁶', '7' => '⁷', '8' => '⁸', _ => '⁹',
+    };
+    Some(n.to_string().chars()
+        .map(|c| if c == '-' { '⁻' } else { map(c) }).collect())
+}
+fn expr_to_string(e: &Expr) -> String { expr_fmt(e, 0) }
+fn expr_fmt(e: &Expr, parent_prec: u8) -> String {
+    let s = match e {
+        Expr::Num(n) => Value::Num(*n).display(),
+        Expr::Rational(n, d) => Value::Rational(*n, *d).display(),
+        Expr::Decimal(n, d) => decimal_display(*n, *d),
+        Expr::Str(s) => format!("\"{}\"", s),
+        Expr::Bool(b) => if *b { "صح".into() } else { "خطأ".into() },
+        Expr::Var(name) => name.clone(),
+        Expr::Vector(items) => format!("[{}]", items.iter()
+            .map(expr_to_string).collect::<Vec<_>>().join("، ")),
+        Expr::Range(a, b) => format!("{}..{}", expr_to_string(a), expr_to_string(b)),
+        Expr::Equation(a, b) => format!("{} = {}",
+            expr_to_string(a), expr_to_string(b)),
+        Expr::Inequality(a, b, op) => format!("{} {} {}",
+            expr_to_string(a), op, expr_to_string(b)),
+        Expr::Unary(op, a) => match op.as_str() {
+            "-" => format!("-{}", expr_fmt(a, 3)),
+            "درجه" => format!("{} درجة", expr_fmt(a, 3)),
+            "راديان" => format!("{} راديان", expr_fmt(a, 3)),
+            _ => format!("{} {}", op, expr_fmt(a, 3)),
+        },
+        Expr::Binary(op, a, b) => {
+            let prec = expr_prec(e);
+            match op.as_str() {
+                "^" => {
+                    if let Some((n, 1)) = const_pair(b) {
+                        if let Some(sup) = superscript(n) {
+                            return format!("{}{}", expr_fmt(a, 5), sup);
+                        }
+                    }
+                    format!("{}^{}", expr_fmt(a, 5), expr_fmt(b, 4))
+                }
+                "×" => {
+                    // معامل عددي يلتصق بالمتغير/الدالة: 3س² لا 3×س²
+                    let implicit = const_f64(a).is_some()
+                        && (matches!(&**b, Expr::Var(_) | Expr::Call(..))
+                            || matches!(&**b, Expr::Binary(o2, ..) if o2 == "^"));
+                    if implicit {
+                        format!("{}{}", expr_fmt(a, prec), expr_fmt(b, prec))
+                    } else {
+                        format!("{}×{}", expr_fmt(a, prec), expr_fmt(b, prec + 1))
+                    }
+                }
+                "÷" => format!("{}÷{}", expr_fmt(a, prec), expr_fmt(b, prec + 1)),
+                "+" => format!("{} + {}", expr_fmt(a, prec), expr_fmt(b, prec)),
+                "-" => format!("{} - {}", expr_fmt(a, prec), expr_fmt(b, prec + 1)),
+                _ => format!("{} {} {}", expr_fmt(a, prec + 1), op,
+                             expr_fmt(b, prec + 1)),
+            }
+        }
+        Expr::Call(name, args) => {
+            let inner = args.iter().map(expr_to_string)
+                .collect::<Vec<_>>().join("، ");
+            match name.as_str() {
+                "لو_ه" => format!("لو_هـ({})", inner),
+                "اس" | "اسي" | "exp" => {
+                    if args.len() == 1 && expr_prec(&args[0]) >= 5 {
+                        format!("هـ^{}", inner)
+                    } else {
+                        format!("هـ^({})", inner)
+                    }
+                }
+                "مقياس" | "مطلق" => format!("|{}|", inner),
+                "معكوس_جا" => format!("جا⁻¹({})", inner),
+                "معكوس_جتا" => format!("جتا⁻¹({})", inner),
+                "معكوس_ظا" => format!("ظا⁻¹({})", inner),
+                _ => format!("{}({})", name, inner),
+            }
+        }
+        Expr::Method(o, name, args) => format!("{}.{}({})",
+            expr_to_string(o), name,
+            args.iter().map(expr_to_string).collect::<Vec<_>>().join("، ")),
+    };
+    if expr_prec(e) < parent_prec { format!("({})", s) } else { s }
+}
+
+/// حلّ معامل دالة: اسم دالة رياضية معرّفة، أو تعبير في س،
+/// مع توسيع اشتقاق/تبسيط متداخلين وتضمين دوال المستخدم.
+fn resolve_func_expr(arg: &Expr,
+                     funcs: Option<&HashMap<String, (Vec<String>, Expr)>>,
+                     vars: &HashMap<String, Value>) -> Result<Expr, String> {
+    let expr = match arg {
+        Expr::Var(fname) if fname != "س" && fname != "θ" => {
+            match funcs.and_then(|f| f.get(fname)) {
+                Some((params, body)) if params.len() == 1 => {
+                    let var_s = Expr::Var("س".into());
+                    let map: HashMap<&str, &Expr> =
+                        [(params[0].as_str(), &var_s)].into_iter().collect();
+                    subst(body, &map)
+                }
+                _ => return Err(format!(
+                    "الدالة «{}» غير معرّفة — عرّفها أولًا مثل: {}(س) = س²",
+                    fname, fname)),
+            }
+        }
+        other => match funcs {
+            Some(f) => inline_math(other, f, 0),
+            None => other.clone(),
+        },
+    };
+    Ok(expand_symbolic_calls(&expr, funcs, vars))
+}
+
+/// معامل اشتقاق/تبسيط: دالة معرّفة، تعبير في س، أو اشتقاق متداخل
+fn symbolic_arg(arg: &Expr,
+                funcs: Option<&HashMap<String, (Vec<String>, Expr)>>,
+                vars: &HashMap<String, Value>, degrees: bool)
+    -> Result<Expr, String> {
+    match arg {
+        Expr::Call(name, inner) if name == "اشتقاق" && inner.len() == 1 => {
+            let e = symbolic_arg(&inner[0], funcs, vars, degrees)?;
+            symbolic_derivative(&e, degrees)
+        }
+        Expr::Call(name, inner) if name == "تبسيط" && inner.len() == 1 => {
+            let e = symbolic_arg(&inner[0], funcs, vars, degrees)?;
+            symbolic_simplify(&e, degrees)
+        }
+        Expr::Var(fname) => {
+            if let Some((params, body)) = funcs.and_then(|f| f.get(fname)) {
+                if params.len() == 1 {
+                    let var_s = Expr::Var("س".into());
+                    let map: HashMap<&str, &Expr> =
+                        [(params[0].as_str(), &var_s)].into_iter().collect();
+                    return Ok(expand_symbolic_calls(
+                        &subst(body, &map), funcs, vars));
+                }
+            }
+            if fname == "د" || fname == "ه" {
+                return Err(format!(
+                    "الدالة «{}» غير معرّفة — عرّفها أولًا مثل: {}(س) = س²",
+                    fname, fname));
+            }
+            if let Some(v) = vars.get(fname) {
+                if let Some(p) = exact_pair(v) {
+                    return Ok(Expr::Rational(p.0, p.1));
+                }
+                if let Ok(n) = v.as_num() {
+                    if fname != "س" && fname != "θ" && fname != "ص"
+                        && fname != "ع" {
+                        return Ok(Expr::Num(n));
+                    }
+                }
+            }
+            Ok(Expr::Var(fname.clone()))
+        }
+        other => {
+            let inlined = match funcs {
+                Some(f) => inline_math(other, f, 0),
+                None => other.clone(),
+            };
+            Ok(expand_symbolic_calls(&inlined, funcs, vars))
         }
     }
-    Ok(inv)
+}
+
+/// توسيع اشتقاق(...)/تبسيط(...) داخل تعبير يُرسم أو يُحلّ عدديًا،
+/// حتى يصل الشيدر والحلّال تعبيرًا عاديًا في س/ص.
+fn expand_symbolic_calls(e: &Expr,
+                         funcs: Option<&HashMap<String, (Vec<String>, Expr)>>,
+                         vars: &HashMap<String, Value>) -> Expr {
+    let degrees = angles_degrees(vars);
+    match e {
+        Expr::Call(name, args) if (name == "اشتقاق" || name == "تبسيط")
+            && args.len() == 1 => {
+            if let Ok(inner) = symbolic_arg(&args[0], funcs, vars, degrees) {
+                let out = if name == "اشتقاق" {
+                    symbolic_derivative(&inner, degrees)
+                } else {
+                    symbolic_simplify(&inner, degrees)
+                };
+                if let Ok(expr) = out { return expr; }
+            }
+            e.clone()
+        }
+        Expr::Unary(op, a) => Expr::Unary(op.clone(),
+            Box::new(expand_symbolic_calls(a, funcs, vars))),
+        Expr::Binary(op, a, b) => Expr::Binary(op.clone(),
+            Box::new(expand_symbolic_calls(a, funcs, vars)),
+            Box::new(expand_symbolic_calls(b, funcs, vars))),
+        Expr::Call(name, args) => Expr::Call(name.clone(),
+            args.iter().map(|a| expand_symbolic_calls(a, funcs, vars)).collect()),
+        Expr::Method(o, name, args) => Expr::Method(
+            Box::new(expand_symbolic_calls(o, funcs, vars)), name.clone(),
+            args.iter().map(|a| expand_symbolic_calls(a, funcs, vars)).collect()),
+        Expr::Vector(items) => Expr::Vector(
+            items.iter().map(|a| expand_symbolic_calls(a, funcs, vars)).collect()),
+        Expr::Equation(a, b) => Expr::Equation(
+            Box::new(expand_symbolic_calls(a, funcs, vars)),
+            Box::new(expand_symbolic_calls(b, funcs, vars))),
+        Expr::Inequality(a, b, op) => Expr::Inequality(
+            Box::new(expand_symbolic_calls(a, funcs, vars)),
+            Box::new(expand_symbolic_calls(b, funcs, vars)), op.clone()),
+        _ => e.clone(),
+    }
 }
 
 /// عمليات مكتبة «جبر» بين قيمتين؛ None تعني أكمل كأعداد عادية
@@ -1991,6 +3422,8 @@ fn binary_algebra(op: &str, l: &Value, r: &Value)
     let complex = |v: &Value| match v {
         Value::Complex(a, b) => Some((*a, *b)),
         Value::Num(n) => Some((*n, 0.0)),
+        Value::Rational(n, d) | Value::Decimal(n, d) =>
+            Some((*n as f64 / *d as f64, 0.0)),
         _ => None,
     };
     if matches!(l, Value::Complex(..)) || matches!(r, Value::Complex(..)) {
@@ -2110,6 +3543,8 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
              xyz: Option<(f64, f64, f64)>) -> Result<Value, String> {
     match e {
         Expr::Num(n) => Ok(Value::Num(*n)),
+        Expr::Rational(n, d) => Ok(Value::Rational(*n, *d)),
+        Expr::Decimal(n, d) => Ok(Value::Decimal(*n, *d)),
         Expr::Str(s) => Ok(Value::Str(s.clone())),
         Expr::Bool(b) => Ok(Value::Bool(*b)),
         Expr::Var(name) => {
@@ -2153,6 +3588,8 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
         Expr::Range(_, _) => Err("الفترة تُستخدم مع «لكل»".into()),
         Expr::Equation(lhs, rhs) => Ok(Value::Equation(
             (**lhs).clone(), (**rhs).clone(), vars.clone(), None)),
+        Expr::Inequality(lhs, rhs, op) => Ok(Value::Inequality(
+            (**lhs).clone(), (**rhs).clone(), op.clone(), vars.clone())),
         Expr::Unary(op, a) => {
             let v = eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?;
             match op.as_str() {
@@ -2161,6 +3598,14 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                     Value::Vector(v) => Value::Vector(v.iter().map(|n| -n).collect()),
                     Value::Matrix(m) => Value::Matrix(m.iter()
                         .map(|r| r.iter().map(|n| -n).collect()).collect()),
+                    Value::Rational(n, d) => match n.checked_neg() {
+                        Some(m) => Value::Rational(m, d),
+                        None => Value::Num(-(n as f64 / d as f64)),
+                    },
+                    Value::Decimal(n, d) => match n.checked_neg() {
+                        Some(m) => Value::Decimal(m, d),
+                        None => Value::Num(-(n as f64 / d as f64)),
+                    },
                     other => Value::Num(-other.as_num()?),
                 }),
                 // وحدة صريحة: جا(٣٠ درجة) تعمل في الوضعين؛ التحويل لوحدة الوضع الحالي
@@ -2196,33 +3641,103 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                 _ => {
                     let l = eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?;
                     let r = eval_expr_xyz(b, vars, interp.as_deref_mut(), xyz)?;
-                    // عمليات الأعداد المركبة والمتجهات والمصفوفات (مكتبة «جبر»)
-                    if let Some(v) = binary_algebra(op, &l, &r)? {
-                        return Ok(v);
-                    }
-                    let (x, y) = (l.as_num()?, r.as_num()?);
-                    Ok(match op.as_str() {
-                        "+" => Value::Num(x + y),
-                        "-" => Value::Num(x - y),
-                        "×" => Value::Num(x * y),
-                        "÷" => {
-                            if y == 0.0 { return Err("القسمة على صفر".into()); }
-                            Value::Num(x / y)
-                        }
-                        "^" => Value::Num(x.powf(y)),
-                        "==" => Value::Bool((x - y).abs() < 1e-9),
-                        "≠" => Value::Bool((x - y).abs() >= 1e-9),
-                        "<" => Value::Bool(x < y),
-                        ">" => Value::Bool(x > y),
-                        "≤" => Value::Bool(x <= y),
-                        "≥" => Value::Bool(x >= y),
-                        _ => return Err(format!("عامل غير معروف {}", op)),
-                    })
+                    // دقيق بالكسور إن أمكن، وإلا f64/مركّب/متجه/مصفوفة
+                    arith_values(op, &l, &r)
                 }
             }
         }
         Expr::Call(name, args) => {
             let funcs = interp.as_ref().map(|i| i.math_funcs.clone());
+            // الحلّال العددي والاشتقاق/التبسيط الرمزي: المعامل الأول
+            // دالة/تعبير لا قيمة، فتُعالج قبل تقييم المعاملات.
+            // جذور(د، من: -٥، إلى: ٥)، تقاطع(د، هـ، -٥، ٥)،
+            // قيم_قصوى/عظمى/صغرى(د، من، إلى)، نقط_انقلاب(د، من، إلى)،
+            // اشتقاق(د) / اشتقاق(تعبير) / اشتقاق(د، عند: ٢)، تبسيط(تعبير)
+            let solver_names = ["جذور", "تقاطع", "قيم_قصوي", "قيم_عظمي",
+                "قيم_صغري", "عظمي", "صغري", "نقط_انقلاب", "اشتقاق", "تبسيط"];
+            let user_defined_early = interp.as_ref().map(|i|
+                i.math_funcs.contains_key(name) || i.funcs.contains_key(name))
+                .unwrap_or(false);
+            if solver_names.contains(&name.as_str()) && !user_defined_early {
+                if args.is_empty() {
+                    return Err(format!("«{}» تحتاج دالة أو تعبيرًا", name));
+                }
+                let degrees = angles_degrees(vars);
+                if name == "اشتقاق" || name == "تبسيط" {
+                    let expr = symbolic_arg(&args[0], funcs.as_ref(),
+                                            vars, degrees)?;
+                    let out = if name == "اشتقاق" {
+                        symbolic_derivative(&expr, degrees)?
+                    } else {
+                        symbolic_simplify(&expr, degrees)?
+                    };
+                    // اشتقاق(د، عند: ٢): قيمة المشتقة عند نقطة،
+                    // دقيقة بالكسور إن كانت النقطة والتعبير دقيقين
+                    if name == "اشتقاق" && args.len() >= 2 {
+                        let at = eval_expr_xyz(&args[1], vars,
+                            interp.as_deref_mut(), xyz)?;
+                        let mut env = vars.clone();
+                        env.insert("س".to_string(), at);
+                        return eval_expr_xyz(&out, &env, None, None);
+                    }
+                    return Ok(Value::Symbolic(out, vars.clone()));
+                }
+                // حدود الفترة: افتراضيًا [-١٠، ١٠]
+                let mut nums = Vec::new();
+                let num_from = if name == "تقاطع" { 2 } else { 1 };
+                for a in args.iter().skip(num_from) {
+                    nums.push(eval_expr_xyz(a, vars,
+                        interp.as_deref_mut(), xyz)?.as_num()?);
+                }
+                let (lo, hi) = match nums.len() {
+                    0 => (-10.0, 10.0),
+                    1 => return Err(format!(
+                        "«{}» تحتاج حدين: من، إلى", name)),
+                    _ => (nums[0], nums[1]),
+                };
+                if !lo.is_finite() || !hi.is_finite() || !(lo < hi) {
+                    return Err(format!(
+                        "«{}»: الفترة تحتاج من < إلى وحدين منتهيين", name));
+                }
+                if hi - lo > 1e6 {
+                    return Err(format!(
+                        "«{}»: الفترة واسعة جدًا؛ ضيّقها حتى لا تضيع الجذور بين العينات",
+                        name));
+                }
+                let f_expr = resolve_func_expr(&args[0], funcs.as_ref(), vars)?;
+                let f = |x: f64| eval_at(&f_expr, vars, x, 0.0, 0.0);
+                return Ok(match name.as_str() {
+                    "جذور" => Value::Vector(find_roots(&f, lo, hi)?),
+                    "تقاطع" => {
+                        if args.len() < 2 {
+                            return Err("«تقاطع» يحتاج دالتين: تقاطع(د، هـ، من، إلى)".into());
+                        }
+                        let g_expr = resolve_func_expr(
+                            &args[1], funcs.as_ref(), vars)?;
+                        let diff = |x: f64|
+                            eval_at(&f_expr, vars, x, 0.0, 0.0)
+                                - eval_at(&g_expr, vars, x, 0.0, 0.0);
+                        Value::Matrix(find_roots(&diff, lo, hi)?.into_iter()
+                            .map(|x| vec![x, (f(x)
+                                + eval_at(&g_expr, vars, x, 0.0, 0.0)) / 2.0])
+                            .collect())
+                    }
+                    "نقط_انقلاب" => Value::Matrix(
+                        find_inflections(&f, lo, hi).into_iter()
+                            .map(|(x, y)| vec![x, y]).collect()),
+                    _ => {
+                        let want = match name.as_str() {
+                            "قيم_عظمي" | "عظمي" => 1,
+                            "قيم_صغري" | "صغري" => -1,
+                            _ => 0,
+                        };
+                        Value::Matrix(find_extrema(&f, lo, hi).into_iter()
+                            .filter(|(_, _, k)| want == 0 || *k == want)
+                            .map(|(x, y, _)| vec![x, y]).collect())
+                    }
+                });
+            }
+
             // مكتبة «تحليل»: المعامل الأول دالة (اسمها أو تعبير في س) لا قيمة،
             // فتُعالج قبل تقييم المعاملات: مماس(د، عند: ١)،
             // مساحة_تحت_المنحنى(د، من: ٠، إلى: ٢، مستطيلات: ١٠)
@@ -2231,24 +3746,7 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                 if args.len() < 2 {
                     return Err(format!("«{}» تحتاج دالة وقيمة", name));
                 }
-                let f_expr = match &args[0] {
-                    Expr::Var(fname) => match funcs.as_ref()
-                        .and_then(|f| f.get(fname)) {
-                        Some((params, body)) if params.len() == 1 => {
-                            let var_s = Expr::Var("س".into());
-                            let map: HashMap<&str, &Expr> =
-                                [(params[0].as_str(), &var_s)].into_iter().collect();
-                            subst(body, &map)
-                        }
-                        _ => return Err(format!(
-                            "الدالة «{}» غير معرّفة — عرّفها أولًا مثل: {}(س) = س²",
-                            fname, fname)),
-                    },
-                    other => match &funcs {
-                        Some(f) => inline_math(other, f, 0),
-                        None => other.clone(),
-                    },
-                };
+                let f_expr = resolve_func_expr(&args[0], funcs.as_ref(), vars)?;
                 let mut nums = Vec::new();
                 for a in &args[1..] {
                     nums.push(eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?
@@ -2334,12 +3832,15 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                 "لو" | "log" => { need(1)?; if nums[0]<=0.0 { return Err("اللوغاريتم يحتاج عددًا موجبًا".into()); } Ok(Value::Num(nums[0].log10())) }
                 "لو_ه" | "ln" => { need(1)?; if nums[0]<=0.0 { return Err("اللوغاريتم يحتاج عددًا موجبًا".into()); } Ok(Value::Num(nums[0].ln())) }
                 // المقياس: قيمة مطلقة لعدد، ومقياس عدد مركب، ومعيار متجه
-                "مطلق" | "مقياس" | "معيار" | "abs" => Ok(Value::Num(match vals.first() {
+                "مطلق" | "مقياس" | "معيار" | "abs" => match vals.first() {
+                    Some(Value::Rational(n, d)) =>
+                        Ok(Value::Rational(n.checked_abs().unwrap_or(*n), *d)),
+                    _ => Ok(Value::Num(match vals.first() {
                     Some(Value::Complex(a, b)) => (a * a + b * b).sqrt(),
                     Some(Value::Vector(v)) =>
                         v.iter().map(|x| x * x).sum::<f64>().sqrt(),
                     _ => { need(1)?; nums[0].abs() }
-                })),
+                }))},
                 "اس" | "اسي" | "exp" => { need(1)?; Ok(Value::Num(nums[0].exp())) }
                 // ===== مكتبة «هندسة»: قياس وأدوات مدرسية =====
                 "مساحه" | "محيط" | "حجم" | "مساحه_سطحيه" | "المساحه_السطحيه"
@@ -2428,12 +3929,13 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                 }
                 "دايره" => {
                     // دائرة(نق) أو دائرة(نق، المركز) أو دائرة(المركز، نق)
-                    let (center, r) = match (vals.first(), vals.get(1)) {
-                        (Some(Value::Num(r)), Some(_)) =>
-                            (point2(&vals, 1).unwrap_or([0.0, 0.0]), *r),
-                        (Some(_), Some(Value::Num(r))) =>
-                            (point2(&vals, 0)?, *r),
-                        (Some(Value::Num(r)), None) => ([0.0, 0.0], *r),
+                    let r0 = vals.first().and_then(|v| v.as_num().ok());
+                    let r1 = vals.get(1).and_then(|v| v.as_num().ok());
+                    let (center, r) = match (r0, r1, vals.len()) {
+                        (Some(r), _, n) if n >= 2 =>
+                            (point2(&vals, 1).unwrap_or([0.0, 0.0]), r),
+                        (None, Some(r), _) => (point2(&vals, 0)?, r),
+                        (Some(r), None, 1) => ([0.0, 0.0], r),
                         _ => return Err("«دائرة» تحتاج نصف القطر".into()),
                     };
                     Ok(Value::Shape(Box::new(Shape2D::Circle(center, r))))
@@ -2533,6 +4035,11 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                 },
                 "معكوس" | "معكوس_مصفوفه" | "المعكوس_الضربي" => match vals.first() {
                     Some(Value::Matrix(m)) => Ok(Value::Matrix(matrix_inverse(m)?)),
+                    Some(Value::Rational(n, d)) => {
+                        if *n == 0 { return Err("القسمة على صفر".into()); }
+                        Ok(rational_value(*d as i128, *n as i128)
+                            .unwrap_or(Value::Num(*d as f64 / *n as f64)))
+                    }
                     Some(Value::Num(n)) => {
                         if *n == 0.0 { return Err("القسمة على صفر".into()); }
                         Ok(Value::Num(1.0 / n))
@@ -2545,6 +4052,42 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                             .collect())),
                     _ => Err("«منقولة» تعمل على مصفوفة".into()),
                 },
+                // حل نظام خطي أ س = ب (حذف جاوسي بارتكاز جزئي، سقف ١٢٨)
+                // أو مصفوفة موسعة واحدة [أ | ب]
+                "حل_نظام" => {
+                    match (vals.first(), vals.get(1)) {
+                        (Some(Value::Matrix(m)), Some(Value::Vector(b))) =>
+                            Ok(Value::Vector(solve_linear(m, b)?)),
+                        (Some(Value::Matrix(m)), None)
+                            if !m.is_empty() && m[0].len() == m.len() + 1 => {
+                            let a: Vec<Vec<f64>> = m.iter()
+                                .map(|r| r[..m.len()].to_vec()).collect();
+                            let b: Vec<f64> = m.iter()
+                                .map(|r| *r.last().unwrap()).collect();
+                            Ok(Value::Vector(solve_linear(&a, &b)?))
+                        }
+                        _ => Err("«حل_نظام» يحتاج مصفوفة ومتجهًا: \
+                                  حل_نظام([[٢، ١]، [١، ٣]]، [٥، ١٠])".into()),
+                    }
+                }
+                // منشئ كسر دقيق صريح: كسر(١، ٣)
+                "كسر" => {
+                    need(2)?;
+                    match (vals.first().and_then(exact_pair),
+                           vals.get(1).and_then(exact_pair)) {
+                        (Some((n, 1)), Some((d, 1))) => {
+                            if d == 0 { return Err("القسمة على صفر".into()); }
+                            Ok(rational_value(n as i128, d as i128)
+                                .unwrap_or(Value::Num(n as f64 / d as f64)))
+                        }
+                        _ => {
+                            if nums[1] == 0.0 {
+                                return Err("القسمة على صفر".into());
+                            }
+                            Ok(Value::Num(nums[0] / nums[1]))
+                        }
+                    }
+                }
                 "عدد_مركب" => {
                     need(2)?;
                     Ok(Value::Complex(nums[0], nums[1]))
@@ -2555,12 +4098,14 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                 },
                 "جزء_حقيقي" => match vals.first() {
                     Some(Value::Complex(a, _)) => Ok(Value::Num(*a)),
+                    Some(v @ Value::Rational(..)) => Ok(v.clone()),
                     Some(Value::Num(n)) => Ok(Value::Num(*n)),
                     _ => Err("«جزء_حقيقي» يعمل على عدد مركب".into()),
                 },
                 "جزء_تخيلي" => match vals.first() {
                     Some(Value::Complex(_, b)) => Ok(Value::Num(*b)),
-                    Some(Value::Num(_)) => Ok(Value::Num(0.0)),
+                    Some(Value::Rational(..)) | Some(Value::Num(_)) =>
+                        Ok(Value::Num(0.0)),
                     _ => Err("«جزء_تخيلي» يعمل على عدد مركب".into()),
                 },
                 // السعة: زاوية العدد المركب على مستوى أرجاند
@@ -3090,54 +4635,70 @@ impl Canvas {
             }
         }
     }
-    /// رقم صغير ٣×٥ لأرقام تدريج PNG (بلا خط خارجي، std فقط)
+    /// أرقام تدريج PNG بخط نقطي واضح (بلا خط خارجي، std فقط).
+    /// الأشكال المشرقية مرسومة بصورها العربية المميزة (٠ نقطة، ٢/٣ بنقط
+    /// فوق سنّ، ٥ دائرة، ٧ على هيئة V و٨ مقلوبة) وبمقاس كبير ١٠×١٤
+    /// حتى لا تلتبس بالغربية عند تصغير اللقطة.
     fn digit(&mut self, x: i32, y: i32, text: &str, c: Rgb) {
-        const GLYPHS: [[&str; 5]; 10] = [
-            ["###", "#.#", "#.#", "#.#", "###"],
-            [".#.", "##.", ".#.", ".#.", "###"],
-            ["##.", "..#", ".#.", "#..", "###"],
-            ["##.", "..#", ".#.", "..#", "##."],
-            ["#.#", "#.#", "###", "..#", "..#"],
-            ["###", "#..", "##.", "..#", "##."],
-            [".##", "#..", "##.", "#.#", ".#."],
-            ["###", "..#", ".#.", ".#.", ".#."],
-            [".#.", "#.#", ".#.", "#.#", ".#."],
-            [".#.", "#.#", ".##", "..#", "##."],
+        const WESTERN: [[&str; 7]; 10] = [
+            [".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."],
+            ["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."],
+            [".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"],
+            ["#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###."],
+            ["...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."],
+            ["#####", "#....", "####.", "....#", "....#", "#...#", ".###."],
+            ["..#..", ".#...", "#....", "####.", "#...#", "#...#", ".###."],
+            ["#####", "....#", "...#.", "..#..", "..#..", "..#..", "..#.."],
+            [".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."],
+            [".###.", "#...#", "#...#", ".####", "....#", "...#.", "..#.."],
+        ];
+        const EASTERN: [[&str; 7]; 10] = [
+            // ٠ نقطة معيّنة صغيرة في الوسط
+            [".....", ".....", "..#..", ".###.", "..#..", ".....", "....."],
+            // ١ ألف قائمة بخطاف علوي
+            ["...##", "..#.#", "..#..", "..#..", "..#..", "..#..", ".###."],
+            // ٢ نقطتان فوق سنّ مقوّسة
+            [".#.#.", ".....", "..##.", ".#..#", "....#", "...#.", ".##.."],
+            // ٣ ثلاث نقط فوق سنّ مقوّسة
+            ["#.#.#", ".....", "..##.", ".#..#", "....#", "...#.", ".##.."],
+            // ٤ حلقة مفتوحة وساق نازلة
+            ["....#", "...##", "..#.#", ".#..#", "#####", "....#", "....#"],
+            // ٥ دائرة
+            [".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
+            // ٦ خطاف نازل ينعطف يسارًا
+            ["...##", "..#..", ".#...", "#....", "#..#.", ".##.#", "..##."],
+            // ٧ على هيئة V
+            ["#...#", "#...#", "#...#", ".#.#.", ".#.#.", "..#..", "..#.."],
+            // ٨ على هيئة V مقلوبة
+            ["..#..", "..#..", ".#.#.", ".#.#.", "#...#", "#...#", "#...#"],
+            // ٩ حلقة وذيل نازل
+            [".###.", "#...#", "#...#", ".####", "....#", "....#", "...#."],
         ];
         let mut cx = x;
         for ch in text.chars() {
             if ch == '-' || ch == '−' {
-                for dx in 0..6 { self.blend(cx + dx, y + 5, c, 0.9); }
-                cx += 8;
+                for dx in 0..8 { for dy in 0..2 {
+                    self.blend(cx + dx, y + 6 + dy, c, 0.95);
+                }}
+                cx += 11;
             } else if ch == '.' || ch == '٫' {
-                self.blend(cx + 2, y + 9, c, 0.9);
-                cx += 5;
+                for dy in 0..3 { for dx in 0..3 {
+                    self.blend(cx + 1 + dx, y + 11 + dy, c, 0.95);
+                }}
+                cx += 7;
             } else if let Some(d) = digit_val(ch) {
-                // أشكال مشرقية مميزة (٠١٢٣٤٥٦٧٨٩) لا مجرد قيم غربية الشكل
-                const EASTERN: [[&str; 5]; 10] = [
-                    [".#.", "#.#", "#.#", "#.#", ".#."],
-                    [".#.", "##.", ".#.", ".#.", "###"],
-                    ["#.#", "...", ".##", "#..", "###"],
-                    ["###", "...", ".##", "#..", "###"],
-                    [".##", "#..", "###", "..#", "##."],
-                    ["###", "#.#", "#.#", "#.#", "###"],
-                    [".##", "#..", "##.", "#.#", ".#."],
-                    ["#.#", "#.#", ".#.", ".#.", ".#."],
-                    [".#.", ".#.", "#.#", "#.#", "#.#"],
-                    [".#.", "#.#", ".##", "..#", "##."],
-                ];
-                let glyphs = if ('٠'..='٩').contains(&ch) { &EASTERN } else { &GLYPHS };
+                let glyphs = if ('٠'..='٩').contains(&ch) { &EASTERN } else { &WESTERN };
                 for (row, line) in glyphs[d as usize].iter().enumerate() {
                     for (col, cell) in line.chars().enumerate() {
                         if cell == '#' {
                             for sy in 0..2 { for sx in 0..2 {
                                 self.blend(cx + col as i32 * 2 + sx,
-                                           y + row as i32 * 2 + sy, c, 0.9);
+                                           y + row as i32 * 2 + sy, c, 0.95);
                             }}
                         }
                     }
                 }
-                cx += 8;
+                cx += 13;
             }
         }
     }
@@ -3152,7 +4713,9 @@ impl Canvas {
 
 fn eval_at(expr: &Expr, env: &HashMap<String, Value>, s: f64, p: f64, a: f64) -> f64 {
     match eval_expr_xyz(expr, env, None, Some((s, p, a))) {
-        Ok(Value::Num(n)) if n.is_finite() => n,
+        // بوابة الرسم/الحلّال: الكسر الدقيق يتحول f64 هنا
+        Ok(v) => v.as_num().ok().filter(|n| n.is_finite())
+            .unwrap_or(f64::NAN),
         _ => f64::NAN,
     }
 }
@@ -3385,6 +4948,28 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
                     cv.line_aa(pa.0, pa.1, pb.0, pb.1, *color, 1.15);
                 }
             }
+            Drawn::Inequality { expr, env, color, strict } => {
+                // تظليل منطقة الحل بكسلًا بكسلًا (expr سالب داخلها)
+                for py in oy..oy + h {
+                    let y = bcy - (py as f64 + 0.5 - cy) / scale;
+                    for px in ox..ox + w {
+                        let x = bcx + (px as f64 + 0.5 - cx) / scale;
+                        let v = eval_at(expr, env, x, y, 0.0);
+                        if v.is_finite() && (v < 0.0 || (v == 0.0 && !strict)) {
+                            cv.blend(px as i32, py as i32, *color, 0.32);
+                        }
+                    }
+                }
+                // الحد: متصل لغير الصارمة، متقطع خفيف للصارمة
+                let border = darkened(*color, if *strict { 0.75 } else { 0.55 });
+                for (i, (a, b)) in marching_squares(
+                    expr, env, (bcx, bcy), half_x.max(half_y), 320)
+                    .into_iter().enumerate() {
+                    if *strict && i % 2 == 1 { continue; }
+                    let (pa, pb) = (to_px(a.0, a.1), to_px(b.0, b.1));
+                    cv.line_aa(pa.0, pa.1, pb.0, pb.1, border, 1.15);
+                }
+            }
             Drawn::Shape(shape, color) => {
                 let seg = |cv: &mut Canvas, a: [f64; 2], b: [f64; 2], c: Rgb| {
                     let (x0, y0) = to_px(a[0], a[1]);
@@ -3542,8 +5127,8 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
             if v.abs() > major * 0.01 {
                 let (x, _) = to_px(v, 0.0);
                 let t = fmt(v);
-                let tw = t.chars().count() as i32 * 8;
-                let ly = (y0 as i32 + 8).clamp(oy as i32 + 2, (oy + h) as i32 - 14);
+                let tw = t.chars().count() as i32 * 13;
+                let ly = (y0 as i32 + 8).clamp(oy as i32 + 2, (oy + h) as i32 - 18);
                 cv.digit((x as i32 - tw / 2).clamp(ox as i32 + 2, (ox + w) as i32 - tw - 2),
                          ly, &t, label_c);
             }
@@ -3554,15 +5139,15 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
             if v.abs() > major * 0.01 {
                 let (_, y) = to_px(0.0, v);
                 let t = fmt(v);
-                let tw = t.chars().count() as i32 * 8;
+                let tw = t.chars().count() as i32 * 13;
                 let lx = (x0 as i32 + 8).clamp(ox as i32 + 2, (ox + w) as i32 - tw - 2);
-                cv.digit(lx, (y as i32 - 5).clamp(oy as i32 + 2, (oy + h) as i32 - 14),
+                cv.digit(lx, (y as i32 - 7).clamp(oy as i32 + 2, (oy + h) as i32 - 18),
                          &t, label_c);
             }
             v += major;
         }
         cv.digit((x0 as i32 - 14).clamp(ox as i32 + 2, (ox + w) as i32 - 12),
-                 (y0 as i32 + 8).clamp(oy as i32 + 2, (oy + h) as i32 - 14),
+                 (y0 as i32 + 8).clamp(oy as i32 + 2, (oy + h) as i32 - 18),
                  if eastern { "٠" } else { "0" }, label_c);
     }
 }
@@ -4025,6 +5610,18 @@ fn scene_sdf(scene: &Scene, p: [f64; 3], include_2d: bool) -> (f64, Rgb) {
                     ((d2 * d2 + p[2] * p[2]).sqrt() - 0.045, *color)
                 }
             }
+            Drawn::Inequality { expr, env, color, .. } => {
+                // صفيحة منطقة الحل على مستوي ع=0 في مشهد ثلاثي
+                let f = eval_at(expr, env, p[0], p[1], 0.0);
+                if f.is_nan() { (f64::INFINITY, *color) }
+                else {
+                    let e = 0.02;
+                    let gx = (eval_at(expr, env, p[0] + e, p[1], 0.0) - f) / e;
+                    let gy = (eval_at(expr, env, p[0], p[1] + e, 0.0) - f) / e;
+                    let d2 = f / (gx * gx + gy * gy).sqrt().max(1e-6);
+                    (d2.max(p[2].abs() - 0.02), *color)
+                }
+            }
             Drawn::Polar { expr, env, color } => {
                 let th = p[1].atan2(p[0]);
                 let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
@@ -4347,6 +5944,8 @@ fn expr_shader(e: &Expr, env: &HashMap<String, Value>, lang: ShaderLang,
                sliders: &[SliderDef]) -> Result<String, String> {
     Ok(match e {
         Expr::Num(n) => glsl_num(*n),
+        Expr::Rational(n, d) | Expr::Decimal(n, d) =>
+            glsl_num(*n as f64 / *d as f64),
         Expr::Bool(b) => if *b { "1.0".into() } else { "0.0".into() },
         Expr::Var(name) => match name.as_str() {
             "س" | "θ" => "P.x".into(),
@@ -4364,6 +5963,8 @@ fn expr_shader(e: &Expr, env: &HashMap<String, Value>, lang: ShaderLang,
                 },
                 None => match env.get(name) {
                 Some(Value::Num(n)) => glsl_num(*n),
+                Some(Value::Rational(n, d)) | Some(Value::Decimal(n, d)) =>
+                    glsl_num(*n as f64 / *d as f64),
                 _ => return Err(format!(
                     "لا يمكن رسم «{}» على GPU: ليس س/ص/ع ولا ثابتًا عدديًا", name)),
                 },
@@ -4656,13 +6257,20 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view: ViewKind)
                     ret = v4(&format!("d, {}", shader_color(*color, lang)))));
             }
             Drawn::Curve2D { .. } | Drawn::Implicit2D { .. } | Drawn::Polar { .. }
-            | Drawn::Shape(..) => {
+            | Drawn::Inequality { .. } | Drawn::Shape(..) => {
                 // جسم دالة المنحنى f(q): صفرها هو المنحنى نفسه،
-                // وللأشكال المملوءة سالبها داخل الشكل
-                let filled = matches!(drawn, Drawn::Shape(
+                // وللأشكال المملوءة/المتباينات سالبها داخل المنطقة
+                let filled = matches!(drawn, Drawn::Inequality { .. })
+                    || matches!(drawn, Drawn::Shape(
                     Shape2D::Polygon(_, true) | Shape2D::Points(_)
                     | Shape2D::AreaUnder { .. }, _));
+                let strict = matches!(drawn,
+                    Drawn::Inequality { strict: true, .. });
                 let (body, color) = match drawn {
+                    Drawn::Inequality { expr, env, color, .. } => (format!(
+                        "{d3} P = {p}; return {e};",
+                        d3 = lang.decl("vec3", false), p = v3("q, 0.0"),
+                        e = expr_shader(expr, env, lang, &scene.sliders)?), *color),
                     Drawn::Curve2D { expr, env, color } => (format!(
                         "{d3} P = {p}; return q.y - ({e});",
                         d3 = lang.decl("vec3", false), p = v3("q, 0.0"),
@@ -4780,11 +6388,12 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view: ViewKind)
                 match lang {
                     ShaderLang::Glsl => {
                         if filled {
+                            let bk = if strict { "0.85" } else { "0.55" };
                             curve_lines.push(format!(
                                 "{{ float f = {name}(q); \
                                  float a = 1.0 - smoothstep(-fwidth(f), fwidth(f), f); \
                                  col = mix(col, {c}, a * 0.38); \
-                                 col = blendCurve(col, f, {c} * 0.55); }}"));
+                                 col = blendCurve(col, f, {c} * {bk}); }}"));
                         } else {
                             curve_lines.push(format!(
                                 "{{ float f = {name}(q); col = blendCurve(col, f, {c}); }}"));
@@ -4807,6 +6416,7 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view: ViewKind)
                     }
                     ShaderLang::Wgsl => {
                         if filled {
+                            let bk = if strict { "0.85" } else { "0.55" };
                             curve_lines.push(format!(
                                 "{{ let f = {name}(q); \
                                  let g = vec2<f32>({name}(q + vec2<f32>(dq, 0.0)) - f, \
@@ -4814,7 +6424,7 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view: ViewKind)
                                  let fw = length(g); \
                                  let a = 1.0 - smoothstep(-fw, fw, f); \
                                  col = mix(col, {c}, a * 0.38); \
-                                 col = blendCurve(col, f, fw, {c} * 0.55); }}"));
+                                 col = blendCurve(col, f, fw, {c} * {bk}); }}"));
                         } else {
                             curve_lines.push(format!(
                                 "{{ let f = {name}(q); \
@@ -6064,6 +7674,48 @@ fn scene_svg(scene: &Scene) -> Result<String, String> {
                      stroke-width=\"2.5\" stroke-linecap=\"round\"/>\n",
                     d, svg_color(*color)));
             }
+            Drawn::Inequality { expr, env, color, strict } => {
+                // تظليل بخلايا مدمجة الصفوف + حد (متقطع للصارمة)
+                let col = svg_color(*color);
+                let cells = 200usize;
+                let cell = size / cells as f64;
+                for j in 0..cells {
+                    let y = cy + range - (j as f64 + 0.5) * 2.0 * range
+                        / cells as f64;
+                    let mut run_start: Option<usize> = None;
+                    for i in 0..=cells {
+                        let inside = i < cells && {
+                            let x = cx - range + (i as f64 + 0.5)
+                                * 2.0 * range / cells as f64;
+                            let v = eval_at(expr, env, x, y, 0.0);
+                            v.is_finite() && (v < 0.0 || (v == 0.0 && !strict))
+                        };
+                        if inside && run_start.is_none() { run_start = Some(i); }
+                        if !inside {
+                            if let Some(a) = run_start.take() {
+                                svg.push_str(&format!(
+                                    "<rect x=\"{:.1}\" y=\"{:.1}\" \
+                                     width=\"{:.1}\" height=\"{:.1}\" \
+                                     fill=\"{col}\" fill-opacity=\"0.32\"/>\n",
+                                    a as f64 * cell, j as f64 * cell,
+                                    (i - a) as f64 * cell, cell));
+                            }
+                        }
+                    }
+                }
+                let segs = marching_squares(expr, env, (cx, cy), range, 320);
+                let mut d = String::new();
+                for (a, b) in segs {
+                    let (x0, y0) = to_xy(a.0, a.1);
+                    let (x1, y1) = to_xy(b.0, b.1);
+                    d.push_str(&format!("M{x0:.2} {y0:.2}L{x1:.2} {y1:.2}"));
+                }
+                svg.push_str(&format!(
+                    "<path d=\"{}\" fill=\"none\" stroke=\"{}\" \
+                     stroke-width=\"2.5\" stroke-linecap=\"round\"{}/>\n",
+                    d, dark(*color),
+                    if *strict { " stroke-dasharray=\"7 6\"" } else { "" }));
+            }
             Drawn::Shape(shape, color) => {
                 let col = svg_color(*color);
                 let dcol = dark(*color);
@@ -6327,7 +7979,7 @@ mod tests {
     fn implicit_mul_lexer_rule() {
         // ٢س تُفكَّك رقمًا واسمًا، وس١ اسم واحد، و٢س١ = ٢ × س١
         let toks = lex("٢س").unwrap();
-        assert!(matches!(toks[0].tok, Tok::Num(n) if n == 2.0));
+        assert!(matches!(toks[0].tok, Tok::Rat(2, 1)));
         assert!(matches!(&toks[1].tok, Tok::Ident(n) if n == "س"));
         let toks = lex("س١").unwrap();
         assert!(matches!(&toks[0].tok, Tok::Ident(n) if n == "س١"));
@@ -6339,7 +7991,7 @@ mod tests {
     fn implicit_mul_binds_tighter_than_division() {
         // ١÷٢س = ١÷(٢س) لا (١÷٢)×س
         let it = eval_src("س = ٢\nاطبع ١÷٢س\nاطبع ٢س÷٢\n");
-        assert_eq!(it.output, vec!["0.25", "2"]);
+        assert_eq!(it.output, vec!["1/4", "2"]); // كسر دقيق لا 0.25
     }
 
 
@@ -7073,6 +8725,136 @@ mod tests {
         let err = run_source("لكل ن في ١..٢٠٠٥:\n    ارسم كرة(٠٫١)\n")
             .err().unwrap();
         assert!(err.contains("الحد الأقصى"), "سقف المشهد: {}", err);
+    }
+
+    #[test]
+    fn rational_exact_arithmetic() {
+        let it = eval_src(
+            "اطبع ١ ÷ ٣\nاطبع ١÷٣ + ١÷٦\nاطبع ٠٫١ + ٠٫٢\nاطبع ٢÷٤\n\
+             اطبع (١÷٣) × ٣\nاطبع ٣÷٢ - ١÷٢\nاطبع (٢÷٣)²\nاطبع كسر(٦، ٨)\n\
+             أ = ١÷٧\nأ += ١÷٧\nاطبع أ\nاطبع معكوس(٢÷٣)\nاطبع مقياس(-٣÷٤)\n");
+        assert_eq!(it.output, vec!["1/3", "1/2", "3/10", "1/2", "1", "1",
+            "4/9", "3/4", "2/7", "3/2", "3/4"]);
+        // مقارنة دقيقة بلا خطأ فاصلة عائمة
+        let it = eval_src("اطبع ١÷٣ + ١÷٣ + ١÷٣ == ١\nاطبع ١÷٣ < ١÷٢\n");
+        assert_eq!(it.output, vec!["صح", "صح"]);
+        // الأرقام المشرقية تعرض الكسر مشرقيًا
+        let it = eval_src("الأرقام مشرقية\nاطبع ١ ÷ ٣\n");
+        assert_eq!(it.output, vec!["١/٣"]);
+    }
+
+    #[test]
+    fn rational_overflow_promotes_to_f64() {
+        // ناتج يتجاوز i64 يترقى f64 بلا panic ولا التفاف
+        let it = eval_src("اطبع ٤٠٠٠٠٠٠٠٠٠ × ٤٠٠٠٠٠٠٠٠٠\n");
+        assert_eq!(it.output, vec!["16000000000000000000"]);
+        // وقسمة على صفر خطأ عربي
+        assert!(run_source("اطبع ١ ÷ ٠\n").is_err());
+    }
+
+    #[test]
+    fn solver_roots_intersection_asymptote() {
+        let it = eval_src(
+            "د(س) = س² - ٤\nاطبع جذور(د، من: -٥، إلى: ٥)\n\
+             هـ(س) = ٢س\nاطبع تقاطع(د، هـ، -٥، ٥)\n");
+        assert_eq!(it.output[0], "(-2، 2)");
+        assert!(it.output[1].contains("-1.2361"), "تقاطع: {}", it.output[1]);
+        assert!(it.output[1].contains("3.2361"), "تقاطع: {}", it.output[1]);
+        // خط تقارب ١/س ليس جذرًا رغم تغيّر الإشارة
+        let it = eval_src("ر(س) = ١ ÷ س\nاطبع جذور(ر، -١، ١)\n");
+        assert_eq!(it.output, vec!["()"]);
+        // جذر مماسي لا يغيّر الإشارة
+        let it = eval_src("م(س) = (س - ١٫٣)²\nاطبع جذور(م، ٠، ٣)\n");
+        assert!(it.output[0].contains("1.3"), "مماسي: {}", it.output[0]);
+        // تعبير مباشر بلا تعريف دالة
+        let it = eval_src("اطبع جذور(س² - ٩، -٥، ٥)\n");
+        assert_eq!(it.output, vec!["(-3، 3)"]);
+    }
+
+    #[test]
+    fn solver_extrema_and_inflection() {
+        let it = eval_src(
+            "ق(س) = س³ - ٣س\nاطبع قيم_قصوى(ق، -٣، ٣)\n\
+             اطبع قيم_عظمى(ق، -٣، ٣)\nاطبع قيم_صغرى(ق، -٣، ٣)\n\
+             اطبع نقط_انقلاب(ق، -٣، ٣)\n");
+        assert_eq!(it.output, vec![
+            "[[-1، 2]، [1، -2]]", "[[-1، 2]]", "[[1، -2]]", "[[0، 0]]"]);
+    }
+
+    #[test]
+    fn matrix_general_solve_inverse_determinant() {
+        let it = eval_src(
+            "اطبع حل_نظام([[٢، ١]، [١، ٣]]، [٥، ١٠])\n\
+             اطبع حل_نظام([[٢، ١، ٠، ٠]، [١، ٣، ١، ٠]، [٠، ١، ٣، ١]، \
+             [٠، ٠، ١، ٢]]، [٣، ٥، ٥، ٣])\n\
+             اطبع محدد([[١، ٢]، [٣، ٤]])\n");
+        assert_eq!(it.output, vec!["(1، 3)", "(1، 1، 1، 1)", "-2"]);
+        // معكوس عام ٤×٤: أ × أ⁻¹ = وحدة
+        let a = vec![vec![2.0, 1.0, 0.0, 0.0], vec![1.0, 3.0, 1.0, 0.0],
+                     vec![0.0, 1.0, 3.0, 1.0], vec![0.0, 0.0, 1.0, 2.0]];
+        let inv = matrix_inverse(&a).unwrap();
+        for i in 0..4 {
+            for j in 0..4 {
+                let v: f64 = (0..4).map(|k| a[i][k] * inv[k][j]).sum();
+                let want = if i == j { 1.0 } else { 0.0 };
+                assert!((v - want).abs() < 1e-9, "معكوس[{i}][{j}]={v}");
+            }
+        }
+        assert!(determinant(&a).unwrap().abs() > 1.0);
+        // منفردة وسقف الأبعاد
+        assert!(solve_linear(&vec![vec![1.0, 2.0], vec![2.0, 4.0]],
+                              &[1.0, 2.0]).is_err());
+        let big: Vec<Vec<f64>> = (0..129).map(|i|
+            (0..129).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
+            .collect();
+        assert!(solve_linear(&big, &vec![1.0; 129])
+            .unwrap_err().contains("سقف"));
+    }
+
+    #[test]
+    fn symbolic_derivative_and_simplify() {
+        let it = eval_src(
+            "اطبع اشتقاق(س³ + ٢س)\nاطبع اشتقاق(جا(س²))\n\
+             اطبع اشتقاق(س ÷ (س + ١))\nاطبع اشتقاق(لو_هـ(س²))\n\
+             اطبع اشتقاق(اس(٢س))\nاطبع اشتقاق(جتا(س))\n\
+             اطبع تبسيط(٢س + ٣س + ١ + ٢)\nاطبع تبسيط((س + ١)²)\n\
+             د(س) = س² - ٤\nاطبع اشتقاق(د)\nاطبع اشتقاق(د، عند: ٣÷٢)\n\
+             اطبع اشتقاق(اشتقاق(س³))\n");
+        assert_eq!(it.output[0], "3س² + 2");
+        assert!(it.output[1].contains("جتا(س²)"), "سلسلة: {}", it.output[1]);
+        assert_eq!(it.output[2], "1÷(س² + 2س + 1)");
+        assert_eq!(it.output[3], "2÷س");
+        assert!(it.output[4].contains("هـ^"), "أسية: {}", it.output[4]);
+        assert_eq!(it.output[5], "-جا(س)");
+        assert_eq!(it.output[6], "5س + 3");
+        assert_eq!(it.output[7], "س² + 2س + 1");
+        assert_eq!(it.output[8], "2س");
+        assert_eq!(it.output[9], "3");
+        assert_eq!(it.output[10], "6س");
+        // سقف العقد الرمزية
+        let mut deep = Expr::Var("س".into());
+        for _ in 0..3_000 {
+            deep = bin("+", deep, Expr::Var("س".into()));
+        }
+        assert!(symbolic_simplify(&deep, false)
+            .unwrap_err().contains("عقدة"));
+    }
+
+    #[test]
+    fn inequality_shading_and_derivative_draw() {
+        let it = eval_src(
+            "ارسم ص <= س² بلون أزرق\nارسم ص > ٢س بلون أحمر\n\
+             د(س) = س³\nارسم اشتقاق(د) بلون أخضر\nارسم ص = اشتقاق(س²)\n");
+        assert_eq!(it.scene.drawn.len(), 4);
+        assert!(scene_glsl(&it.scene).is_ok());
+        assert!(scene_wgsl(&it.scene).is_ok());
+        let svg = scene_svg(&it.scene).unwrap();
+        assert!(svg.contains("fill-opacity=\"0.32\""), "تظليل SVG");
+        assert!(svg.contains("stroke-dasharray"), "حد متقطع للصارمة");
+        // منطقة مخزنة ثم مرسومة
+        let it = eval_src("منطقة = معادلة س² + ص² <= ٢٥\nارسم منطقة\n");
+        assert_eq!(it.scene.drawn.len(), 1);
+        assert!(matches!(it.scene.drawn[0], Drawn::Inequality { .. }));
     }
 
 }
