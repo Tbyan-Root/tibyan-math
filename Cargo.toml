@@ -1,0 +1,14 @@
+[package]
+name = "tibyan"
+version = "0.1.0"
+edition = "2021"
+description = "تبيان — لغة برمجة عربية لتعليم الرياضيات والعرض ثلاثي الأبعاد (.tbn)"
+
+# النواة مكتبة أيضًا: cdylib لـ WebAssembly (المتصفح/المدارس) وrlib للاختبار،
+# والتنفيذي من src/main.rs للينكس/ويندوز — قاعدة كود واحدة، std فقط.
+[lib]
+name = "tibyan"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3

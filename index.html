@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تبيان — لغة عربية للرياضيات والمجسمات</title>
+<style>
+  body { font-family: system-ui, "Segoe UI", Tahoma, sans-serif; margin: 0; background: #101423; color: #eef1f8; }
+  header { padding: 14px 20px; background: #171d33; }
+  header h1 { margin: 0; font-size: 22px; }
+  header p { margin: 4px 0 0; color: #aab4d4; font-size: 14px; }
+  main { display: grid; grid-template-columns: 1fr 1.4fr; gap: 14px; padding: 14px; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+  textarea { width: 100%; min-height: 340px; box-sizing: border-box; direction: rtl; text-align: right;
+             font: 17px/1.9 "Consolas", monospace; background: #0b0f1e; color: #f5f7ff;
+             border: 1px solid #2b3557; border-radius: 10px; padding: 12px; }
+  button { margin-top: 10px; padding: 10px 22px; font-size: 15px; border: 0; border-radius: 8px;
+           background: #d4a020; color: #141414; cursor: pointer; font-weight: bold; }
+  button.ghost { background: #232c4d; color: #eef1f8; }
+  #out { white-space: pre-wrap; background: #0b0f1e; border: 1px solid #2b3557; border-radius: 10px;
+         padding: 10px 12px; min-height: 44px; margin-top: 10px; }
+  #out.err { color: #ff9d9d; }
+  #gl { width: 100%; height: min(72vh, 640px); min-height: 380px; display: block;
+        border-radius: 10px; border: 1px solid #2b3557; background: #101423;
+        touch-action: none; cursor: grab; }
+  #gl:active { cursor: grabbing; }
+  #fallback { width: 100%; border-radius: 10px; border: 1px solid #2b3557; display: none; }
+  .bar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-top: 8px;
+         color: #aab4d4; font-size: 13.5px; }
+  .bar label { cursor: pointer; }
+  #fps { color: #8fe3a8; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<header>
+  <h1>تبيان</h1>
+  <p>لغة برمجة عربية لتعليم الرياضيات والعرض ثلاثي الأبعاد — رسم لحظي بـ WebGL على كارت الشاشة، بلا تثبيت. عدّل الكود وسيُعاد الرسم فورًا، واسحب على اللوحة للتدوير.</p>
+</header>
+<main>
+  <section>
+    <textarea id="src" spellcheck="false"># تبيان — جرّب تعديل الأرقام، الرسم يتحدث لحظيًا
+# علامة = للإسناد، والمعادلة تُسبق بـ«ارسم» أو «معادلة»
+
+دالة حجم_الكرة(ر):
+    ارجع ٤/٣ × ط × ر³
+
+اطبع حجم_الكرة(٣)
+
+ارسم ص = س² بلون أزرق
+دائرة = معادلة س² + ص² = ٢٥
+ارسم دائرة بلون أحمر
+ارسم ع = جا(س) × جتا(ص) بلون سماوي
+
+جسم = مكعب(٤) طرح كرة(٢٫٦)
+ارسم جسم.دوّر(ع، ٣٠ درجة).لوّن(ذهبي)
+
+لكل ن في ١..٥:
+    ارسم كرة(٠٫٣٥) عند (ن × ١٫٦ - ٤، -٣٫٥، ٢٫٥) بلون أخضر
+</textarea>
+    <button id="run">شغّل وارسم</button>
+    <button id="save" class="ghost">حفظ صورة</button>
+    <div id="out">جارٍ تحميل محرك تبيان…</div>
+  </section>
+  <section>
+    <canvas id="gl"></canvas>
+    <img id="fallback" alt="ناتج رسم تبيان (احتياطي)">
+    <div class="bar">
+      <span id="fps">— إطار/ثانية</span>
+      <label><input type="checkbox" id="spin" checked> دوران تلقائي</label>
+      <button id="reset" class="ghost" style="margin:0;padding:4px 14px">إعادة العرض</button>
+      <span>اسحب للتدوير • عجلة الفأرة للتقريب</span>
+      <span id="gpu"></span>
+    </div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const still = new URLSearchParams(location.search).has("still");
+if (still) $("spin").checked = false;
+let wasm = null;
+
+// ---------- WebGL2 ----------
+const canvas = $("gl");
+const gl = canvas.getContext("webgl2", { antialias: true, preserveDrawingBuffer: true });
+let program = null, uniforms = {};
+const VERT = `#version 300 es
+layout(location=0) in vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`;
+if (gl) {
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const ext = gl.getExtension("WEBGL_debug_renderer_info");
+  if (ext) $("gpu").textContent = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+}
+function compileShader(type, src) {
+  const sh = gl.createShader(type);
+  gl.shaderSource(sh, src); gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS))
+    throw new Error(gl.getShaderInfoLog(sh));
+  return sh;
+}
+function setFragmentShader(fragSrc) {
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compileShader(gl.VERTEX_SHADER, VERT));
+  gl.attachShader(prog, compileShader(gl.FRAGMENT_SHADER, fragSrc));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS))
+    throw new Error(gl.getProgramInfoLog(prog));
+  if (program) gl.deleteProgram(program);
+  program = prog;
+  uniforms = {};
+  for (const n of ["uRes","uTime","uYaw","uPitch","uDist","uSplit"])
+    uniforms[n] = gl.getUniformLocation(prog, n);
+}
+
+// ---------- كاميرا تفاعلية ----------
+const HOME = { yaw: 0.65, pitch: 0.43, dist: 12.7 };
+let cam = { ...HOME };
+$("reset").addEventListener("click", () => cam = { ...HOME });
+let drag = null;
+canvas.addEventListener("pointerdown", e => {
+  drag = { x: e.clientX, y: e.clientY };
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener("pointermove", e => {
+  if (!drag) return;
+  cam.yaw -= (e.clientX - drag.x) * 0.008;
+  cam.pitch = Math.max(-1.35, Math.min(1.35, cam.pitch + (e.clientY - drag.y) * 0.008));
+  drag = { x: e.clientX, y: e.clientY };
+});
+canvas.addEventListener("pointerup", () => drag = null);
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  cam.dist = Math.max(5, Math.min(30, cam.dist * (e.deltaY > 0 ? 1.1 : 0.9)));
+}, { passive: false });
+
+// ---------- حلقة الرسم اللحظي ----------
+let frames = 0, fpsAt = performance.now(), lastT = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min((now - lastT) / 1000, 0.1); lastT = now;
+  if ($("spin").checked && !drag) cam.yaw += dt * 0.25;
+  frames++;
+  if (now - fpsAt >= 500) {
+    $("fps").textContent = Math.round(frames * 1000 / (now - fpsAt)) + " إطار/ثانية";
+    frames = 0; fpsAt = now;
+  }
+  if (!gl || !program) return;
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  gl.useProgram(program);
+  gl.uniform2f(uniforms.uRes, w, h);
+  gl.uniform1f(uniforms.uTime, now / 1000);
+  gl.uniform1f(uniforms.uYaw, cam.yaw);
+  gl.uniform1f(uniforms.uPitch, cam.pitch);
+  gl.uniform1f(uniforms.uDist, cam.dist);
+  gl.uniform1f(uniforms.uSplit, 0.44);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+requestAnimationFrame(frame);
+
+// ---------- محرك تبيان (WASM) ----------
+async function load() {
+  const res = await fetch("tibyan.wasm");
+  const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
+  wasm = instance.exports;
+  run();
+}
+function call(fn, src) {
+  const bytes = new TextEncoder().encode(src);
+  const ptr = wasm.tibyan_alloc(bytes.length);
+  new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+  const resPtr = fn(ptr, bytes.length);
+  wasm.tibyan_free(ptr, bytes.length);
+  const head = new DataView(wasm.memory.buffer, resPtr, 4);
+  const payloadLen = head.getUint32(0, true);
+  const payload = new Uint8Array(wasm.memory.buffer, resPtr + 4, payloadLen).slice();
+  wasm.tibyan_free_result(resPtr);
+  return { status: payload[0], data: payload.slice(1) };
+}
+function showFallback(src, note) {
+  const png = call(wasm.tibyan_render_png, src);
+  if (!png.status) {
+    $("fallback").src = URL.createObjectURL(new Blob([png.data], { type: "image/png" }));
+    $("fallback").style.display = "block";
+    canvas.style.display = "none";
+  }
+  if (note) { $("out").textContent += "\n" + note; }
+}
+function run() {
+  if (!wasm) return;
+  const src = $("src").value;
+  const out = $("out");
+  const text = call(wasm.tibyan_run, src);
+  out.textContent = new TextDecoder().decode(text.data);
+  out.className = text.status ? "err" : "";
+  if (text.status) return;
+  if (!gl) { showFallback(src, "WebGL2 غير متاح في هذا المتصفح — عرض احتياطي ثابت."); return; }
+  const sh = call(wasm.tibyan_glsl, src);
+  if (sh.status) {
+    showFallback(src, "تعذّر الرسم على GPU: " + new TextDecoder().decode(sh.data) + " — عرض احتياطي ثابت.");
+    return;
+  }
+  try {
+    setFragmentShader(new TextDecoder().decode(sh.data));
+    $("fallback").style.display = "none";
+    canvas.style.display = "block";
+  } catch (e) {
+    showFallback(src, "خطأ ترجمة الشيدر: " + e.message);
+  }
+}
+$("run").addEventListener("click", run);
+let debounce = null;
+$("src").addEventListener("input", () => {
+  clearTimeout(debounce);
+  debounce = setTimeout(run, 350);   // إعادة رسم لحظية أثناء الكتابة
+});
+$("save").addEventListener("click", () => {
+  canvas.toBlob(b => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(b); a.download = "تبيان.png"; a.click();
+  });
+});
+load().catch(e => { $("out").textContent = "تعذّر تحميل المحرك: " + e; });
+</script>
+</body>
+</html>
