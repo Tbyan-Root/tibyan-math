@@ -36,10 +36,86 @@ fn normalize(s: &str) -> String {
             '\u{064B}'..='\u{0652}' | '\u{0670}' | '\u{0640}' => {}
             'إ' | 'أ' | 'آ' | 'ٱ' => out.push('ا'),
             'ى' => out.push('ي'),
+            // التاء المربوطة والهاء صورتان مقبولتان: كرة/كره، أسطوانة/اسطوانه
+            'ة' => out.push('ه'),
+            'ؤ' => out.push('و'),
+            'ئ' => out.push('ي'),
             _ => out.push(c),
         }
     }
     out
+}
+
+/// اقتراح تصحيح ذكي لاسم غير معرّف: أقرب اسم معروف بمسافة تحرير صغيرة.
+fn suggest<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<String> {
+    fn dist(a: &[char], b: &[char]) -> usize {
+        let mut prev: Vec<usize> = (0..=b.len()).collect();
+        for i in 1..=a.len() {
+            let mut cur = vec![i];
+            for j in 1..=b.len() {
+                cur.push((prev[j] + 1).min(cur[j - 1] + 1)
+                    .min(prev[j - 1] + if a[i - 1] == b[j - 1] { 0 } else { 1 }));
+            }
+            prev = cur;
+        }
+        prev[b.len()]
+    }
+    let a: Vec<char> = name.chars().collect();
+    let mut best: Option<(usize, &str)> = None;
+    for c in candidates {
+        let b: Vec<char> = c.chars().collect();
+        let d = dist(&a, &b);
+        if d <= 2 && best.map_or(true, |(bd, _)| d < bd) { best = Some((d, c)); }
+    }
+    best.map(|(_, c)| c.to_string())
+}
+
+/// أسماء مدمجة تصلح مرشحات لاقتراح التصحيح.
+const BUILTIN_NAMES: &[&str] = &[
+    "ارسم", "معادله", "منزلق", "داله", "ارجع", "اطبع", "اذا", "والا", "لكل",
+    "طالما", "بلون", "عند", "درجه", "درجات", "راديان", "طرح", "اتحاد", "تقاطع",
+    "جا", "جتا", "ظا", "قا", "قتا", "ظتا", "قوس_جا", "قوس_جتا", "قوس_ظا",
+    "جذر", "لو", "لو_ه", "مطلق", "مقياس",
+    "كره", "مكعب", "اسطوانه", "مخروط", "طورس", "حلقه", "زمن", "يساوي", "صح", "خطا",
+    "احمر", "ازرق", "اخضر", "ذهبي", "سماوي", "وردي", "برتقالي", "بنفسجي",
+    // مكتبات المرحلة 2 بمصطلحات منهج الرياضيات المصري
+    "مساحه", "محيط", "حجم", "مساحه_سطحيه", "مسافه", "نقطه", "قطعه_مستقيمه",
+    "شعاع", "مثلث", "مضلع_منتظم", "دايره", "منشور", "هرم", "سهم", "شفافيه", "مقطع",
+    "مربع", "مستطيل", "متوازي_اضلاع", "معين", "شبه_منحرف", "متوازي_مستطيلات",
+    "خط_مستقيم", "عاملي", "مميز", "حل_معادله_تربيعيه", "القانون_العام",
+    "مجموع_متتاليه_حسابيه", "مجموع_متتاليه_هندسيه", "حد_متتاليه_حسابيه",
+    "حد_متتاليه_هندسيه", "صوره_مثلثيه", "صوره_قطبيه", "الضرب_القياسي",
+    "الضرب_الاتجاهي", "محدد_مصفوفه", "منقوله_المصفوفه", "خط_الانحدار",
+    "شكل_انتشاري", "المساحه_السطحيه", "نهايه",
+    "مماس", "ميل_المماس", "مشتقه", "مساحه_تحت_المنحني", "تكامل_محدد",
+    "متجه", "ضرب_قياسي", "ضرب_اتجاهي", "زاويه_بين", "مصفوفه", "محدد", "معكوس",
+    "منقوله", "عدد_مركب", "مرافق", "سعه", "متوسط", "الوسط_الحسابي", "وسيط",
+    "منوال", "انحراف_معياري", "تباين", "معامل_الارتباط", "انحدار_خطي", "نقاط_تشتت",
+    "حراري", "طبوغرافي", "بحري",
+];
+
+/// تمييز العدد بالعربية السليمة: عنصر واحد، عنصران، ٣–١٠ عناصر، ١١–٩٩ عنصرًا.
+fn arabic_count(n: usize, one: &str, two: &str, few: &str, many: &str) -> String {
+    match n {
+        0 => format!("لا {}", few),
+        1 => format!("{} واحد", one),
+        2 => two.to_string(),
+        3..=10 => format!("{} {}", n, few),
+        11..=99 => format!("{} {}", n, many),
+        _ => format!("{} {}", n, one),
+    }
+}
+fn drawn_count_text(n: usize) -> String {
+    format!("رُسم {}", arabic_count(n, "عنصر", "عنصران", "عناصر", "عنصرًا"))
+}
+/// توحيد عرض الأرقام: مشرقية (٠١٢٣) أو غربية (0123) حسب إعداد المستخدم.
+fn localize_digits(text: &str, eastern: bool) -> String {
+    if !eastern { return text.to_string(); }
+    text.chars().map(|c| match c {
+        '0'..='9' => char::from_u32('٠' as u32 + c as u32 - '0' as u32).unwrap(),
+        '.' => '٫',
+        _ => c,
+    }).collect()
 }
 
 fn digit_val(c: char) -> Option<u32> {
@@ -258,6 +334,12 @@ enum Stmt {
     /// منزلق أ في [-٥، ٥] = ١ خطوة ٠٫١ — متغير تفاعلي تولّد الويب شريط تمرير له
     Slider { name: String, min: Expr, max: Expr, step: Option<Expr>, init: Option<Expr> },
     ExprStmt(Expr),
+    /// إعداد عام: الزوايا بالدرجات (true) أو بالراديان (false، الافتراضي)
+    AngleMode(bool),
+    /// إعداد عام: الأرقام مشرقية (true) أو غربية (false، الافتراضي)
+    DigitMode(bool),
+    /// جملة مع رقم سطرها، لرسائل خطأ دقيقة وWatchdog
+    At(usize, Box<Stmt>),
 }
 
 #[derive(Clone, Debug)]
@@ -351,13 +433,14 @@ impl Parser {
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, String> {
+        let line = self.line();
         let stmt = self.parse_stmt_inner()?;
         if self.is_sym("=") {
             return Err(format!(
                 "خطأ في السطر {}: علامة «=» للإسناد فقط؛ المعادلة الرياضية تُسبق بـ«ارسم» أو «معادلة» (مثال: ارسم س² + ص² = ٢٥)، والمقارنة بالمساواة هي «==» أو «يساوي»",
                 self.line()));
         }
-        Ok(stmt)
+        Ok(Stmt::At(line, Box::new(stmt)))
     }
 
     fn parse_stmt_inner(&mut self) -> Result<Stmt, String> {
@@ -397,7 +480,7 @@ impl Parser {
             return Ok(Stmt::While(cond, body));
         }
         // دالة
-        if self.is_kw("دالة") {
+        if self.is_kw("داله") {
             self.bump();
             let name = match self.bump() {
                 Tok::Ident(n) => n,
@@ -406,6 +489,22 @@ impl Parser {
             let params = self.parse_params()?;
             let body = self.parse_block()?;
             return Ok(Stmt::FuncDef(name, params, body));
+        }
+        // الزوايا بالدرجات / الزوايا بالراديان — إعداد عام لوحدة الزاوية
+        if self.is_kw("الزوايا") {
+            self.bump();
+            if self.is_kw("بالدرجات") { self.bump(); return Ok(Stmt::AngleMode(true)); }
+            if self.is_kw("بالراديان") { self.bump(); return Ok(Stmt::AngleMode(false)); }
+            return Err(format!(
+                "خطأ في السطر {}: توقّعت «بالدرجات» أو «بالراديان» بعد «الزوايا»", self.line()));
+        }
+        // الأرقام مشرقية / الأرقام غربية — توحيد عرض الأرقام في المخرجات
+        if self.is_kw("الارقام") {
+            self.bump();
+            if self.is_kw("مشرقيه") { self.bump(); return Ok(Stmt::DigitMode(true)); }
+            if self.is_kw("غربيه") { self.bump(); return Ok(Stmt::DigitMode(false)); }
+            return Err(format!(
+                "خطأ في السطر {}: توقّعت «مشرقية» أو «غربية» بعد «الأرقام»", self.line()));
         }
         if self.is_kw("ارجع") {
             self.bump();
@@ -422,7 +521,7 @@ impl Parser {
             return Ok(Stmt::Draw(self.parse_draw()?));
         }
         // معادلة س² + ص² = ٢٥ — جملة معادلة قائمة بذاتها تُرسم
-        if self.is_kw("معادلة") {
+        if self.is_kw("معادله") {
             self.bump();
             return Ok(Stmt::Draw(self.parse_draw()?));
         }
@@ -445,7 +544,7 @@ impl Parser {
             let max = self.parse_expr()?;
             self.expect_sym("]")?;
             let init = if self.eat_sym("=") { Some(self.parse_expr()?) } else { None };
-            let step = if self.is_kw("خطوة") {
+            let step = if self.is_kw("خطوه") {
                 self.bump();
                 Some(self.parse_expr()?)
             } else { None };
@@ -500,7 +599,7 @@ impl Parser {
 
     fn parse_draw(&mut self) -> Result<DrawItem, String> {
         // ارسم معادلة س² + ص² = ٢٥ مقبولة أيضًا
-        if self.is_kw("معادلة") { self.bump(); }
+        if self.is_kw("معادله") { self.bump(); }
         let lhs = self.parse_expr()?;
         let mut color = None;
         let mut at = None;
@@ -601,9 +700,9 @@ impl Parser {
             Tok::Num(_) | Tok::Str(_) => true,
             Tok::Sym(s) => s == "(",
             Tok::Ident(n) => !["و", "او", "في", "عند", "بلون", "طرح", "اتحاد",
-                               "تقاطع", "درجة", "اذا", "والا", "لكل", "طالما",
-                               "يساوي", "معادلة", "ارسم", "اطبع", "ارجع", "دالة",
-                               "حيث", "منزلق", "خطوة"].contains(&n.as_str()),
+                               "تقاطع", "درجه", "اذا", "والا", "لكل", "طالما",
+                               "يساوي", "معادله", "ارسم", "اطبع", "ارجع", "داله",
+                               "حيث", "منزلق", "خطوه", "درجات", "راديان", "الزوايا", "الارقام"].contains(&n.as_str()),
             _ => false,
         }
     }
@@ -659,10 +758,12 @@ impl Parser {
                 };
                 let args = if self.is_sym("(") { self.parse_args()? } else { Vec::new() };
                 e = Expr::Method(Box::new(e), name, args);
-            } else if self.is_kw("درجة") {
+            } else if self.is_kw("درجه") || self.is_kw("درجات") {
                 self.bump();
-                e = Expr::Binary("×".into(), Box::new(e),
-                    Box::new(Expr::Num(std::f64::consts::PI / 180.0)));
+                e = Expr::Unary("درجه".into(), Box::new(e));
+            } else if self.is_kw("راديان") {
+                self.bump();
+                e = Expr::Unary("راديان".into(), Box::new(e));
             } else { break; }
         }
         Ok(e)
@@ -693,7 +794,7 @@ impl Parser {
             Tok::Str(s) => Ok(Expr::Str(s)),
             Tok::Ident(name) => {
                 // دائرة = معادلة س² + ص² = ٢٥ — معادلة قيمة تُخزَّن ثم تُرسم
-                if name == "معادلة" {
+                if name == "معادله" {
                     let lhs = self.parse_expr()?;
                     if !self.eat_sym("=") {
                         return Err(format!(
@@ -795,11 +896,55 @@ enum Solid {
     Cylinder(Dyn, Dyn),
     Cone(Dyn, Dyn),
     Torus(Dyn, Dyn),
+    /// منشور منتظم قائم: عدد أضلاع القاعدة، نصف قطر الدائرة المحيطة بها، الارتفاع
+    Prism(usize, Dyn, Dyn),
+    /// هرم منتظم قائم: عدد أضلاع القاعدة، نصف قطر الدائرة المحيطة بها، الارتفاع
+    Pyramid(usize, Dyn, Dyn),
+    /// سهم متجه من نقطة إلى نقطة (أسطوانة رفيعة ورأس مخروطي)
+    Arrow([f64; 3], [f64; 3]),
     Translate(Box<Solid>, [Dyn; 3]),
     Rotate(Box<Solid>, usize, Dyn), // محور 0=س 1=ص 2=ع، زاوية بالراديان
     Scale(Box<Solid>, Dyn),
     Colored(Box<Solid>, Rgb),
     Boolean(String, Box<Solid>, Box<Solid>),
+    /// شفافية: درجة العتامة ٠..١ (١ معتم تمامًا)
+    Transparent(Box<Solid>, Dyn),
+    /// مقطع: إظهار ما تحت مستوى قاطع عمودي على محور (0=س 1=ص 2=ع) عند قيمة
+    Section(Box<Solid>, usize, Dyn),
+    /// انعكاس حول مستوٍ عمودي على محور (تحويلة هندسية بالمنهج)
+    Reflect(Box<Solid>, usize),
+}
+
+/// تدرج لوني علمي لأسطح ع = د(س، ص) — مكتبة «ألوان»
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gradient {
+    Height,      // الافتراضي عند غياب اللون: أزرق منخفض إلى أحمر مرتفع
+    Thermal,     // حراري: أسود، أحمر، برتقالي، أصفر، أبيض
+    Topographic, // طبوغرافي: أخضر، أصفر، بني، أبيض مع خطوط كنتور
+    Marine,      // بحري: أزرق عميق إلى سماوي إلى أبيض
+}
+impl Gradient {
+    fn mode(self) -> f64 {
+        match self { Gradient::Height => 0.0, Gradient::Thermal => 1.0,
+                     Gradient::Topographic => 2.0, Gradient::Marine => 3.0 }
+    }
+    fn name(self) -> &'static str {
+        match self { Gradient::Height => "تدرج الارتفاع", Gradient::Thermal => "حراري",
+                     Gradient::Topographic => "طبوغرافي", Gradient::Marine => "بحري" }
+    }
+}
+
+/// شكل هندسي ثنائي الأبعاد — مكتبة «هندسة» (قيمه مقيّمة وقت الإنشاء)
+#[derive(Clone, Debug)]
+enum Shape2D {
+    Segment([f64; 2], [f64; 2]),
+    Ray([f64; 2], [f64; 2]),                    // نقطة البداية واتجاه
+    Polygon(Vec<[f64; 2]>, bool),               // رؤوس، ومملوء؟
+    Points(Vec<[f64; 2]>),
+    Circle([f64; 2], f64),                      // المركز ونصف القطر
+    /// المساحة تحت منحنى ص = د(س) بين حدين، مع مستطيلات ريمان اختيارية
+    AreaUnder { expr: Expr, env: HashMap<String, Value>,
+                a: f64, b: f64, riemann: Option<usize> },
 }
 
 #[derive(Clone, Debug)]
@@ -810,8 +955,14 @@ enum Value {
     Vector(Vec<f64>),
     Color(Rgb),
     Solid(Box<Solid>),
+    Shape(Box<Shape2D>),
+    /// مصفوفة صفوفها متجهات: [[١، ٢]، [٣، ٤]]
+    Matrix(Vec<Vec<f64>>),
+    /// عدد مركب أ + ب ت (ت الوحدة التخيلية بمصطلح المنهج المصري)
+    Complex(f64, f64),
+    Gradient(Gradient),
     /// معادلة مخزَّنة مع بيئتها وقت تعريفها: دائرة = معادلة س² + ص² = ٢٥
-    Equation(Expr, Expr, HashMap<String, Value>),
+    Equation(Expr, Expr, HashMap<String, Value>, Option<Gradient>),
     Nil,
 }
 
@@ -819,6 +970,12 @@ impl Value {
     fn as_num(&self) -> Result<f64, String> {
         match self {
             Value::Num(n) => Ok(*n),
+            // المساحة تحت المنحنى قيمة عددية (التكامل المحدد) تُرسم أيضًا مظللة
+            Value::Shape(s) => match &**s {
+                Shape2D::AreaUnder { expr, env, a, b, .. } =>
+                    Ok(integral(expr, env, *a, *b)),
+                _ => Err("توقّعت عددًا".into()),
+            },
             _ => Err("توقّعت عددًا".into()),
         }
     }
@@ -845,7 +1002,25 @@ impl Value {
                 v.iter().map(|n| Value::Num(*n).display()).collect::<Vec<_>>().join("، ")),
             Value::Color(c) => format!("لون{:?}", c),
             Value::Solid(_) => "مجسّم".into(),
-            Value::Equation(..) => "معادلة".into(),
+            Value::Shape(s) => match &**s {
+                Shape2D::AreaUnder { expr, env, a, b, .. } =>
+                    Value::Num(integral(expr, env, *a, *b)).display(),
+                _ => "شكل هندسي".into(),
+            },
+            Value::Matrix(rows) => format!("[{}]", rows.iter().map(|r|
+                format!("[{}]", r.iter().map(|n| Value::Num(*n).display())
+                    .collect::<Vec<_>>().join("، ")))
+                .collect::<Vec<_>>().join("، ")),
+            Value::Complex(a, b) => {
+                if *b == 0.0 { Value::Num(*a).display() }
+                else if *a == 0.0 { format!("{}ت", Value::Num(*b).display()) }
+                else if *b > 0.0 { format!("{} + {}ت",
+                    Value::Num(*a).display(), Value::Num(*b).display()) }
+                else { format!("{} - {}ت",
+                    Value::Num(*a).display(), Value::Num(-*b).display()) }
+            }
+            Value::Gradient(g) => format!("تدرج {}", g.name()),
+            Value::Equation(..) => "معادله".into(),
             Value::Nil => "لا_شيء".into(),
         }
     }
@@ -877,9 +1052,11 @@ enum Drawn {
     Curve2D { expr: Expr, env: HashMap<String, Value>, color: Rgb },          // ص = f(س)
     Implicit2D { expr: Expr, env: HashMap<String, Value>, color: Rgb },       // f(س,ص)=0
     Polar { expr: Expr, env: HashMap<String, Value>, color: Rgb },            // ر = f(θ)
-    Surface { expr: Expr, env: HashMap<String, Value>, color: Rgb, gradient: bool }, // ع = f(س,ص)
+    Surface { expr: Expr, env: HashMap<String, Value>, color: Rgb,
+              gradient: Option<Gradient> }, // ع = f(س,ص)
     Implicit3D { expr: Expr, env: HashMap<String, Value>, color: Rgb },       // f(س,ص,ع)=0
     Solid(Solid, Rgb),
+    Shape(Shape2D, Rgb),
 }
 
 /// تعريف منزلق تفاعلي: تولّد واجهة الويب شريط تمرير له وتُمرّر قيمته Uniform.
@@ -892,12 +1069,26 @@ struct SliderDef {
     value: f64,
 }
 
+/// منظور المشهد: 2D فقط، 3D فقط، أو منقسم (2D+3D) عند اجتماع النوعين.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ViewKind { TwoD, ThreeD, Split }
+impl ViewKind {
+    fn as_str(self) -> &'static str {
+        match self { ViewKind::TwoD => "2d", ViewKind::ThreeD => "3d",
+                     ViewKind::Split => "split" }
+    }
+}
+
+/// التمثيل الوسيط المسطّح للمشهد (Evaluated Scene IR):
+/// المفسر ينفّذ الحلقات والشروط والدوال أولًا فينتج قائمة نهائية مسطّحة
+/// من العناصر، ثم تُترجم هذه القائمة النظيفة إلى WGSL وGLSL وPNG —
+/// فلا حلقات ولا استدعاءات دوال داخل الشيدر، ولا تراجع إلى PNG بسببهما.
 struct Scene {
     drawn: Vec<Drawn>,
     sliders: Vec<SliderDef>,
     show_axes: bool,
-    /// منظور يدوي من الواجهة للقطة PNG: None تلقائي، Some(false)=2D، Some(true)=3D
-    view_override: Option<bool>,
+    /// منظور يدوي من الواجهة: None تلقائي، وإلا 2D/3D/منقسم
+    view_override: Option<ViewKind>,
 }
 impl Default for Scene {
     fn default() -> Self {
@@ -906,17 +1097,23 @@ impl Default for Scene {
     }
 }
 
-/// المنظور التلقائي: أي مجسّم/سطح/ضمنية ثلاثية => 3D، وغير ذلك
-/// (منحنيات صريحة/ضمنية/قطبية فقط، أو مشهد فارغ) => 2D مسطّح.
-fn scene_is_3d(scene: &Scene) -> bool {
-    scene.drawn.iter().any(|d| matches!(d,
-        Drawn::Solid(..) | Drawn::Surface { .. } | Drawn::Implicit3D { .. }))
+fn drawn_is_3d(d: &Drawn) -> bool {
+    matches!(d, Drawn::Solid(..) | Drawn::Surface { .. } | Drawn::Implicit3D { .. })
 }
-fn scene_view(scene: &Scene) -> &'static str {
-    if scene_is_3d(scene) { "3d" } else { "2d" }
+/// المنظور التلقائي ثلاثي الحالات من تحليل عناصر الـIR:
+/// منحنيات فقط => 2D، مجسمات/أسطح فقط => 3D، اجتماعهما => منقسم.
+fn scene_view_kind(scene: &Scene) -> ViewKind {
+    let has3d = scene.drawn.iter().any(drawn_is_3d);
+    let has2d = scene.drawn.iter().any(|d| !drawn_is_3d(d));
+    match (has2d, has3d) {
+        (true, true) => ViewKind::Split,
+        (false, true) => ViewKind::ThreeD,
+        _ => ViewKind::TwoD,
+    }
 }
-fn scene_effective_3d(scene: &Scene) -> bool {
-    scene.view_override.unwrap_or_else(|| scene_is_3d(scene))
+fn scene_view(scene: &Scene) -> &'static str { scene_view_kind(scene).as_str() }
+fn scene_effective_view(scene: &Scene) -> ViewKind {
+    scene.view_override.unwrap_or_else(|| scene_view_kind(scene))
 }
 
 /// هل يستخدم المشهد متغير «زمن» في أي معادلة أو مجسّم؟
@@ -930,13 +1127,18 @@ fn scene_uses_time(scene: &Scene) -> bool {
         match s {
             Solid::Sphere(r) => r.uses_var("زمن"),
             Solid::Cube(x, y, z) => x.uses_var("زمن") || y.uses_var("زمن") || z.uses_var("زمن"),
-            Solid::Cylinder(a, b) | Solid::Cone(a, b) | Solid::Torus(a, b) =>
+            Solid::Cylinder(a, b) | Solid::Cone(a, b) | Solid::Torus(a, b)
+            | Solid::Prism(_, a, b) | Solid::Pyramid(_, a, b) =>
                 a.uses_var("زمن") || b.uses_var("زمن"),
+            Solid::Arrow(..) => false,
             Solid::Translate(c, t) => solid_uses(c) || t.iter().any(|d| d.uses_var("زمن")),
             Solid::Rotate(c, _, a) => solid_uses(c) || a.uses_var("زمن"),
             Solid::Scale(c, f) => solid_uses(c) || f.uses_var("زمن"),
             Solid::Colored(c, _) => solid_uses(c),
             Solid::Boolean(_, a, b) => solid_uses(a) || solid_uses(b),
+            Solid::Transparent(c, a) => solid_uses(c) || a.uses_var("زمن"),
+            Solid::Section(c, _, a) => solid_uses(c) || a.uses_var("زمن"),
+            Solid::Reflect(c, _) => solid_uses(c),
         }
     }
     scene.drawn.iter().any(|d| match d {
@@ -944,6 +1146,8 @@ fn scene_uses_time(scene: &Scene) -> bool {
         | Drawn::Polar { expr, .. } | Drawn::Surface { expr, .. }
         | Drawn::Implicit3D { expr, .. } => expr_uses(expr),
         Drawn::Solid(s, _) => solid_uses(s),
+        Drawn::Shape(Shape2D::AreaUnder { expr, .. }, _) => expr_uses(expr),
+        Drawn::Shape(..) => false,
     })
 }
 
@@ -972,7 +1176,16 @@ struct Interp {
     output: Vec<String>,
     /// قيم خارجية من الواجهة (منزلقات/زمن اللقطة) تتغلب على القيم الابتدائية
     overrides: HashMap<String, f64>,
+    /// Watchdog: عدّاد خطوات التنفيذ وسطر الجملة الحالية وعمق الاستدعاء
+    steps: u64,
+    cur_line: usize,
+    call_depth: usize,
+    digits_eastern: bool,
 }
+
+/// حد خطوات التنفيذ: يمنع تجمّد المتصفح بحلقة لانهائية أو فترة ضخمة.
+const STEP_BUDGET: u64 = 200_000;
+const MAX_CALL_DEPTH: usize = 128;
 
 impl Interp {
     fn new() -> Self {
@@ -981,13 +1194,28 @@ impl Interp {
         // «زمن»: ثوانٍ منذ بدء التشغيل؛ في الشيدر uTime/u.time، وفي PNG زمن اللقطة
         vars.insert("زمن".to_string(), Value::Num(0.0));
         vars.insert("هـ".to_string(), Value::Num(std::f64::consts::E));
+        // الوحدة التخيلية بمصطلح المنهج المصري: ٣ + ٤ت
+        vars.insert("ت".to_string(), Value::Complex(0.0, 1.0));
+        // تدرجات مكتبة «ألوان» العلمية للأسطح
+        for (name, g) in [("حراري", Gradient::Thermal),
+                          ("طبوغرافي", Gradient::Topographic),
+                          ("بحري", Gradient::Marine),
+                          ("تدرج_حراري", Gradient::Thermal),
+                          ("تدرج_طبوغرافي", Gradient::Topographic),
+                          ("تدرج_بحري", Gradient::Marine)] {
+            vars.insert(name.to_string(), Value::Gradient(g));
+        }
         for name in ["احمر","ازرق","اخضر","ذهبي","فضي","ابيض","اسود","اصفر",
                      "برتقالي","بنفسجي","سماوي","وردي","رملي"] {
             vars.insert(name.to_string(), Value::Color(named_color(name).unwrap()));
         }
+        // وضع الزوايا الافتراضي راديان؛ «الزوايا بالدرجات» يبدّله.
+        // يُحفظ في البيئة فيصل لقطات PNG وبيئات المعادلات المخزّنة.
+        vars.insert("الزوايا_بالدرجات".to_string(), Value::Num(0.0));
         Interp { vars, funcs: HashMap::new(), math_funcs: HashMap::new(),
                  scene: Scene::default(), output: Vec::new(),
-                 overrides: HashMap::new() }
+                 overrides: HashMap::new(), steps: 0, cur_line: 1,
+                 call_depth: 0, digits_eastern: false }
     }
 
     fn run(&mut self, stmts: &[Stmt]) -> Result<(), String> {
@@ -1004,8 +1232,32 @@ impl Interp {
         Ok(Flow::Normal)
     }
 
+    fn step(&mut self) -> Result<(), String> {
+        self.steps += 1;
+        if self.steps > STEP_BUDGET {
+            return Err(format!(
+                "خطأ في السطر {}: تجاوز التنفيذ الحد الآمن ({} خطوة) — غالبًا حلقة لانهائية؛ أُوقف التنفيذ حتى لا يتجمّد المتصفح",
+                localize_digits(&self.cur_line.to_string(), true),
+                localize_digits(&STEP_BUDGET.to_string(), true)));
+        }
+        Ok(())
+    }
+
     fn exec(&mut self, stmt: &Stmt) -> Result<Flow, String> {
+        self.step()?;
         match stmt {
+            Stmt::At(line, inner) => {
+                let saved = self.cur_line;
+                self.cur_line = *line;
+                let r = self.exec(inner);
+                if r.is_ok() { self.cur_line = saved; }
+                return r;
+            }
+            Stmt::AngleMode(deg) => {
+                self.vars.insert("الزوايا_بالدرجات".to_string(),
+                    Value::Num(if *deg { 1.0 } else { 0.0 }));
+            }
+            Stmt::DigitMode(eastern) => { self.digits_eastern = *eastern; }
             Stmt::Assign(name, e) => {
                 let v = self.eval(e)?;
                 self.vars.insert(name.clone(), v);
@@ -1031,6 +1283,12 @@ impl Interp {
                 let values: Vec<f64> = match iter {
                     Expr::Range(a, b) => {
                         let (a, b) = (self.eval(a)?.as_num()?, self.eval(b)?.as_num()?);
+                        if b - a > STEP_BUDGET as f64 {
+                            return Err(format!(
+                                "خطأ في السطر {}: فترة «لكل» ضخمة جدًا (أكثر من {} قيمة) — أُوقف التنفيذ حتى لا يتجمّد المتصفح",
+                                localize_digits(&self.cur_line.to_string(), true),
+                                localize_digits(&STEP_BUDGET.to_string(), true)));
+                        }
                         let mut v = Vec::new();
                         let mut x = a;
                         while x <= b + 1e-9 { v.push(x); x += 1.0; }
@@ -1042,15 +1300,14 @@ impl Interp {
                     },
                 };
                 for x in values {
+                    self.step()?;
                     self.vars.insert(name.clone(), Value::Num(x));
                     if let f @ Flow::Return(_) = self.exec_block(body)? { return Ok(f); }
                 }
             }
             Stmt::While(cond, body) => {
-                let mut guard = 0;
                 while self.eval(cond)?.truthy() {
-                    guard += 1;
-                    if guard > 100_000 { return Err("حلقة «طالما» تجاوزت الحد الآمن".into()); }
+                    self.step()?;
                     if let f @ Flow::Return(_) = self.exec_block(body)? { return Ok(f); }
                 }
             }
@@ -1063,7 +1320,7 @@ impl Interp {
             Stmt::Return(e) => return Ok(Flow::Return(self.eval(e)?)),
             Stmt::Print(e) => {
                 let v = self.eval(e)?;
-                self.output.push(v.display());
+                self.output.push(localize_digits(&v.display(), self.digits_eastern));
             }
             Stmt::Slider { name, min, max, step, init } => {
                 let (min, max) = (self.eval(min)?.as_num()?, self.eval(max)?.as_num()?);
@@ -1102,17 +1359,29 @@ impl Interp {
     }
 
     fn color_of(&mut self, c: &Option<Expr>, default: Rgb) -> Result<Rgb, String> {
+        Ok(self.color_or_gradient(c, default)?.0)
+    }
+    /// «بلون» يقبل لونًا ثابتًا أو تدرجًا علميًا (حراري/طبوغرافي/بحري)
+    fn color_or_gradient(&mut self, c: &Option<Expr>, default: Rgb)
+        -> Result<(Rgb, Option<Gradient>), String> {
         match c {
-            None => Ok(default),
+            None => Ok((default, None)),
             Some(e) => match self.eval(e)? {
-                Value::Color(rgb) => Ok(rgb),
-                _ => Err("توقّعت لونًا بعد «بلون»".into()),
+                Value::Color(rgb) => Ok((rgb, None)),
+                Value::Gradient(g) => Ok((default, Some(g))),
+                _ => Err("توقّعت لونًا أو تدرجًا (حراري/طبوغرافي/بحري) بعد «بلون»".into()),
             },
         }
     }
 
-    fn push_equation(&mut self, lhs: &Expr, rhs: &Expr,
-                     env: HashMap<String, Value>, color: Rgb, gradient: bool) {
+    fn push_equation(&mut self, lhs0: &Expr, rhs0: &Expr,
+                     env: HashMap<String, Value>, color: Rgb,
+                     gradient: Option<Gradient>) {
+        // تضمين الدوال الرياضية المعرّفة من المستخدم في الـIR نفسه،
+        // فتُترجم المعادلة إلى شيدر GPU بدل التراجع إلى PNG.
+        let lhs_in = inline_math(lhs0, &self.math_funcs, 0);
+        let rhs_in = inline_math(rhs0, &self.math_funcs, 0);
+        let (lhs, rhs) = (&lhs_in, &rhs_in);
         let mut used = HashSet::new();
         vars_used(lhs, &mut used);
         vars_used(rhs, &mut used);
@@ -1136,15 +1405,19 @@ impl Interp {
     fn exec_draw(&mut self, item: &DrawItem) -> Result<(), String> {
         match item {
             DrawItem::Equation { lhs, rhs, color } => {
-                // سطح بلا لون محدد: تدرج لوني حسب الارتفاع
-                let gradient = color.is_none();
-                let color = self.color_of(color, [38, 110, 220])?;
+                // سطح بلا لون محدد: تدرج الارتفاع؛ و«بلون حراري» يختار تدرجه
+                let none_given = color.is_none();
+                let (color, gradient) =
+                    self.color_or_gradient(color, [38, 110, 220])?;
+                let gradient = gradient.or(
+                    if none_given { Some(Gradient::Height) } else { None });
                 let env = self.vars.clone();
                 self.push_equation(lhs, rhs, env, color, gradient);
             }
             DrawItem::Value { expr, color, at } => {
                 let color_expr_none = color.is_none();
-                let color = self.color_of(color, [212, 160, 32])?;
+                let (color, gradient) =
+                    self.color_or_gradient(color, [212, 160, 32])?;
                 let v = self.eval(expr)?;
                 match v {
                     Value::Solid(s) => {
@@ -1154,7 +1427,7 @@ impl Interp {
                                 let mut t = [Dyn::Const(0.0), Dyn::Const(0.0), Dyn::Const(0.0)];
                                 if let Expr::Vector(items) = at_expr {
                                     for (i, item) in items.iter().take(3).enumerate() {
-                                        t[i] = dyn_of(item, &self.vars);
+                                        t[i] = dyn_of(item, &self.vars, Some(&self.math_funcs));
                                     }
                                 } else {
                                     for (i, x) in p.iter().take(3).enumerate() {
@@ -1166,8 +1439,22 @@ impl Interp {
                         }
                         self.scene.drawn.push(Drawn::Solid(solid, color));
                     }
-                    Value::Equation(lhs, rhs, env) => {
-                        self.push_equation(&lhs, &rhs, env, color, color_expr_none);
+                    Value::Equation(lhs, rhs, env, stored) => {
+                        let g = gradient.or(stored).or(
+                            if color_expr_none { Some(Gradient::Height) } else { None });
+                        self.push_equation(&lhs, &rhs, env, color, g);
+                    }
+                    Value::Shape(shape) => {
+                        let c = if color_expr_none { [38, 110, 220] } else { color };
+                        self.scene.drawn.push(Drawn::Shape(*shape, c));
+                    }
+                    // العدد المركب على مستوى أرجاند: نقطة وقطعة من نقطة الأصل
+                    Value::Complex(a, b) => {
+                        let c = if color_expr_none { [220, 50, 47] } else { color };
+                        self.scene.drawn.push(Drawn::Shape(
+                            Shape2D::Segment([0.0, 0.0], [a, b]), c));
+                        self.scene.drawn.push(Drawn::Shape(
+                            Shape2D::Points(vec![[a, b]]), c));
                     }
                     other => self.output.push(other.display()),
                 }
@@ -1182,6 +1469,19 @@ impl Interp {
     }
 
     fn call_user(&mut self, name: &str, args: Vec<Value>) -> Result<Option<Value>, String> {
+        self.step()?;
+        if self.call_depth >= MAX_CALL_DEPTH {
+            return Err(format!(
+                "خطأ في السطر {}: استدعاءات متداخلة كثيرة جدًا في «{}» — غالبًا استدعاء ذاتي بلا نهاية",
+                localize_digits(&self.cur_line.to_string(), true), name));
+        }
+        self.call_depth += 1;
+        let r = self.call_user_inner(name, args);
+        self.call_depth -= 1;
+        r
+    }
+
+    fn call_user_inner(&mut self, name: &str, args: Vec<Value>) -> Result<Option<Value>, String> {
         if let Some((params, body)) = self.math_funcs.get(name).cloned() {
             let mut local = self.vars.clone();
             for (p, a) in params.iter().zip(args) { local.insert(p.clone(), a); }
@@ -1207,13 +1507,337 @@ impl Interp {
     }
 }
 
+/// تضمين دالة رياضية معرّفة من المستخدم داخل التعبير (تعويض المعاملات)،
+/// حتى يبقى الـIR خاليًا من استدعاءات لا يعرفها الشيدر.
+fn inline_math(e: &Expr, funcs: &HashMap<String, (Vec<String>, Expr)>, depth: usize) -> Expr {
+    if depth > 32 { return e.clone(); }
+    match e {
+        Expr::Call(name, args) => {
+            let args: Vec<Expr> = args.iter().map(|a| inline_math(a, funcs, depth + 1)).collect();
+            match funcs.get(name) {
+                Some((params, body)) if params.len() == args.len() => {
+                    let map: HashMap<&str, &Expr> = params.iter().map(|p| p.as_str())
+                        .zip(args.iter()).collect();
+                    inline_math(&subst(body, &map), funcs, depth + 1)
+                }
+                _ => Expr::Call(name.clone(), args),
+            }
+        }
+        Expr::Unary(op, a) => Expr::Unary(op.clone(), Box::new(inline_math(a, funcs, depth + 1))),
+        Expr::Binary(op, a, b) => Expr::Binary(op.clone(),
+            Box::new(inline_math(a, funcs, depth + 1)),
+            Box::new(inline_math(b, funcs, depth + 1))),
+        Expr::Method(o, n, args) => Expr::Method(
+            Box::new(inline_math(o, funcs, depth + 1)), n.clone(),
+            args.iter().map(|a| inline_math(a, funcs, depth + 1)).collect()),
+        Expr::Vector(items) => Expr::Vector(
+            items.iter().map(|a| inline_math(a, funcs, depth + 1)).collect()),
+        Expr::Range(a, b) => Expr::Range(
+            Box::new(inline_math(a, funcs, depth + 1)),
+            Box::new(inline_math(b, funcs, depth + 1))),
+        Expr::Equation(a, b) => Expr::Equation(
+            Box::new(inline_math(a, funcs, depth + 1)),
+            Box::new(inline_math(b, funcs, depth + 1))),
+        _ => e.clone(),
+    }
+}
+fn subst(e: &Expr, map: &HashMap<&str, &Expr>) -> Expr {
+    match e {
+        Expr::Var(n) => map.get(n.as_str()).map(|x| (*x).clone())
+            .unwrap_or_else(|| e.clone()),
+        Expr::Unary(op, a) => Expr::Unary(op.clone(), Box::new(subst(a, map))),
+        Expr::Binary(op, a, b) => Expr::Binary(op.clone(),
+            Box::new(subst(a, map)), Box::new(subst(b, map))),
+        Expr::Call(n, args) => Expr::Call(n.clone(),
+            args.iter().map(|a| subst(a, map)).collect()),
+        Expr::Method(o, n, args) => Expr::Method(
+            Box::new(subst(o, map)), n.clone(),
+            args.iter().map(|a| subst(a, map)).collect()),
+        Expr::Vector(items) => Expr::Vector(items.iter().map(|a| subst(a, map)).collect()),
+        Expr::Range(a, b) => Expr::Range(Box::new(subst(a, map)), Box::new(subst(b, map))),
+        Expr::Equation(a, b) => Expr::Equation(Box::new(subst(a, map)), Box::new(subst(b, map))),
+        _ => e.clone(),
+    }
+}
+
+/// هل وضع الزوايا الحالي بالدرجات؟ (من بيئة التعبير نفسها)
+fn to_rad(x: f64, vars: &HashMap<String, Value>) -> f64 {
+    if angles_degrees(vars) { x * std::f64::consts::PI / 180.0 } else { x }
+}
+fn from_rad(x: f64, vars: &HashMap<String, Value>) -> f64 {
+    if angles_degrees(vars) { x * 180.0 / std::f64::consts::PI } else { x }
+}
+fn angles_degrees(vars: &HashMap<String, Value>) -> bool {
+    matches!(vars.get("الزوايا_بالدرجات"), Some(Value::Num(n)) if *n > 0.5)
+}
+
 /// تحويل تعبير معامل مجسّم إلى Dyn: الرقم الصريح ثابت، وغيره تعبير حي
-/// ببيئته وقت الإنشاء (فيتحرك مع «زمن» والمنزلقات في الشيدر).
-fn dyn_of(e: &Expr, vars: &HashMap<String, Value>) -> Dyn {
+/// ببيئته وقت الإنشاء (فيتحرك مع «زمن» والمنزلقات في الشيدر)،
+/// مع تضمين الدوال الرياضية المعرّفة من المستخدم أولًا.
+fn dyn_of(e: &Expr, vars: &HashMap<String, Value>,
+          funcs: Option<&HashMap<String, (Vec<String>, Expr)>>) -> Dyn {
     match e {
         Expr::Num(n) => Dyn::Const(*n),
-        _ => Dyn::Expr(e.clone(), vars.clone()),
+        _ => Dyn::Expr(match funcs {
+            Some(f) => inline_math(e, f, 0),
+            None => e.clone(),
+        }, vars.clone()),
     }
+}
+
+// ================= مكتبات المرحلة 2 (هندسة/تحليل/جبر/إحصاء) =================
+// كلها داخل نواة Rust std فقط، وبمصطلحات منهج الرياضيات المصري بالضبط.
+
+/// التكامل المحدد عدديًا (قاعدة سمبسون) — المساحة تحت المنحنى
+fn integral(expr: &Expr, env: &HashMap<String, Value>, a: f64, b: f64) -> f64 {
+    let n = 2000usize;
+    let h = (b - a) / n as f64;
+    let mut sum = 0.0;
+    for i in 0..=n {
+        let x = a + h * i as f64;
+        let f = eval_at(expr, env, x, 0.0, 0.0);
+        if f.is_nan() { continue; }
+        let w = if i == 0 || i == n { 1.0 } else if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += w * f;
+    }
+    sum * h / 3.0
+}
+
+/// المشتقة عدديًا عند نقطة (ميل المماس) بفرق مركزي
+fn derivative_at(expr: &Expr, env: &HashMap<String, Value>, x: f64) -> f64 {
+    let h = 1e-5;
+    (eval_at(expr, env, x + h, 0.0, 0.0) - eval_at(expr, env, x - h, 0.0, 0.0))
+        / (2.0 * h)
+}
+
+fn polygon_area(pts: &[[f64; 2]]) -> f64 {
+    let mut s = 0.0;
+    for i in 0..pts.len() {
+        let (x0, y0) = (pts[i][0], pts[i][1]);
+        let (x1, y1) = (pts[(i + 1) % pts.len()][0], pts[(i + 1) % pts.len()][1]);
+        s += x0 * y1 - x1 * y0;
+    }
+    (s / 2.0).abs()
+}
+fn polygon_perimeter(pts: &[[f64; 2]]) -> f64 {
+    (0..pts.len()).map(|i| {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+    }).sum()
+}
+fn regular_base(n: usize, r: f64) -> (f64, f64) {
+    // (مساحة القاعدة المنتظمة، محيطها) بنصف قطر الدائرة المحيطة
+    let nf = n as f64;
+    (0.5 * nf * r * r * (2.0 * std::f64::consts::PI / nf).sin(),
+     2.0 * nf * r * (std::f64::consts::PI / nf).sin())
+}
+
+/// قياس مجسّم: (الحجم، المساحة السطحية) — None لما لا صيغة مغلقة له
+fn solid_measure(s: &Solid) -> Option<(f64, f64)> {
+    use std::f64::consts::PI;
+    Some(match s {
+        Solid::Sphere(r) => { let r = r.val();
+            (4.0 / 3.0 * PI * r.powi(3), 4.0 * PI * r * r) }
+        Solid::Cube(x, y, z) => { let (x, y, z) = (x.val(), y.val(), z.val());
+            (x * y * z, 2.0 * (x * y + y * z + z * x)) }
+        Solid::Cylinder(r, h) => { let (r, h) = (r.val(), h.val());
+            (PI * r * r * h, 2.0 * PI * r * (r + h)) }
+        Solid::Cone(r, h) => { let (r, h) = (r.val(), h.val());
+            (PI * r * r * h / 3.0, PI * r * (r + (r * r + h * h).sqrt())) }
+        Solid::Torus(big, small) => { let (big, small) = (big.val(), small.val());
+            (2.0 * PI * PI * big * small * small, 4.0 * PI * PI * big * small) }
+        Solid::Prism(n, r, h) => { let (base, per) = regular_base(*n, r.val());
+            (base * h.val(), 2.0 * base + per * h.val()) }
+        Solid::Pyramid(n, r, h) => {
+            let (base, per) = regular_base(*n, r.val());
+            let apothem = r.val() * (PI / *n as f64).cos();
+            let slant = (h.val().powi(2) + apothem.powi(2)).sqrt();
+            (base * h.val() / 3.0, base + 0.5 * per * slant)
+        }
+        Solid::Translate(c, _) | Solid::Rotate(c, ..) | Solid::Colored(c, _)
+        | Solid::Transparent(c, _) | Solid::Section(c, ..)
+        | Solid::Reflect(c, _) => solid_measure(c)?,
+        Solid::Scale(c, f) => { let (v, a) = solid_measure(c)?;
+            let f = f.val(); (v * f.abs().powi(3), a * f * f) }
+        Solid::Arrow(..) | Solid::Boolean(..) => return None,
+    })
+}
+
+/// قياس شكل ثنائي: (المساحة، المحيط)
+fn shape_measure(s: &Shape2D) -> Option<(f64, f64)> {
+    use std::f64::consts::PI;
+    Some(match s {
+        Shape2D::Polygon(pts, _) => (polygon_area(pts), polygon_perimeter(pts)),
+        Shape2D::Circle(_, r) => (PI * r * r, 2.0 * PI * r),
+        Shape2D::Segment(a, b) => (0.0,
+            ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()),
+        Shape2D::AreaUnder { expr, env, a, b, .. } =>
+            (integral(expr, env, *a, *b), 0.0),
+        Shape2D::Ray(..) | Shape2D::Points(_) => return None,
+    })
+}
+
+/// محدد مصفوفة مربعة (٢×٢ و٣×٣ بصيغة مباشرة، وأكبر بفكّ المحدد)
+fn determinant(m: &[Vec<f64>]) -> Result<f64, String> {
+    let n = m.len();
+    if n == 0 || m.iter().any(|r| r.len() != n) {
+        return Err("المحدد لمصفوفة مربعة فقط".into());
+    }
+    Ok(match n {
+        1 => m[0][0],
+        2 => m[0][0] * m[1][1] - m[0][1] * m[1][0],
+        _ => {
+            let mut det = 0.0;
+            for j in 0..n {
+                let minor: Vec<Vec<f64>> = m[1..].iter().map(|r|
+                    r.iter().enumerate().filter(|(k, _)| *k != j)
+                        .map(|(_, v)| *v).collect()).collect();
+                det += (if j % 2 == 0 { 1.0 } else { -1.0 }) * m[0][j]
+                    * determinant(&minor)?;
+            }
+            det
+        }
+    })
+}
+
+/// المعكوس الضربي لمصفوفة مربعة (٢×٢ و٣×٣) بطريقة المصفوفة المرافقة
+fn matrix_inverse(m: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, String> {
+    let n = m.len();
+    if n == 0 || n > 3 || m.iter().any(|r| r.len() != n) {
+        return Err("المعكوس الضربي لمصفوفة مربعة ٢×٢ أو ٣×٣".into());
+    }
+    let det = determinant(m)?;
+    if det.abs() < 1e-12 {
+        return Err("المصفوفة منفردة (محددها صفر) فلا معكوس ضربي لها".into());
+    }
+    if n == 1 { return Ok(vec![vec![1.0 / m[0][0]]]); }
+    let mut inv = vec![vec![0.0; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let minor: Vec<Vec<f64>> = m.iter().enumerate()
+                .filter(|(r, _)| *r != j)
+                .map(|(_, row)| row.iter().enumerate()
+                    .filter(|(c, _)| *c != i).map(|(_, v)| *v).collect())
+                .collect();
+            let cofactor = (if (i + j) % 2 == 0 { 1.0 } else { -1.0 })
+                * determinant(&minor)?;
+            inv[i][j] = cofactor / det;
+        }
+    }
+    Ok(inv)
+}
+
+/// عمليات مكتبة «جبر» بين قيمتين؛ None تعني أكمل كأعداد عادية
+fn binary_algebra(op: &str, l: &Value, r: &Value)
+    -> Result<Option<Value>, String> {
+    let complex = |v: &Value| match v {
+        Value::Complex(a, b) => Some((*a, *b)),
+        Value::Num(n) => Some((*n, 0.0)),
+        _ => None,
+    };
+    if matches!(l, Value::Complex(..)) || matches!(r, Value::Complex(..)) {
+        let (a, b) = complex(l).ok_or("عملية عدد مركب مع قيمة غير عددية")?;
+        let (c, d) = complex(r).ok_or("عملية عدد مركب مع قيمة غير عددية")?;
+        return Ok(Some(match op {
+            "+" => Value::Complex(a + c, b + d),
+            "-" => Value::Complex(a - c, b - d),
+            "×" => Value::Complex(a * c - b * d, a * d + b * c),
+            "÷" => {
+                let den = c * c + d * d;
+                if den == 0.0 { return Err("القسمة على صفر".into()); }
+                Value::Complex((a * c + b * d) / den, (b * c - a * d) / den)
+            }
+            "^" => {
+                if d != 0.0 || c.fract() != 0.0 || c < 0.0 || c > 64.0 {
+                    return Err("أس العدد المركب عدد صحيح موجب صغير".into());
+                }
+                let mut acc = (1.0, 0.0);
+                for _ in 0..c as usize {
+                    acc = (acc.0 * a - acc.1 * b, acc.0 * b + acc.1 * a);
+                }
+                Value::Complex(acc.0, acc.1)
+            }
+            "==" => Value::Bool((a - c).abs() < 1e-9 && (b - d).abs() < 1e-9),
+            "≠" => Value::Bool((a - c).abs() >= 1e-9 || (b - d).abs() >= 1e-9),
+            _ => return Err("الأعداد المركبة لا تُقارن بـ«أكبر/أصغر»".into()),
+        }));
+    }
+    match (l, r) {
+        (Value::Vector(a), Value::Vector(b)) => {
+            if a.len() != b.len() {
+                return Err("المتجهان يجب أن يتساويا في عدد المركبات".into());
+            }
+            Ok(Some(match op {
+                "+" => Value::Vector(a.iter().zip(b).map(|(x, y)| x + y).collect()),
+                "-" => Value::Vector(a.iter().zip(b).map(|(x, y)| x - y).collect()),
+                "==" => Value::Bool(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)),
+                _ => return Err("لضرب متجهين استعمل «ضرب_قياسي» أو «ضرب_اتجاهي»".into()),
+            }))
+        }
+        (Value::Num(k), Value::Vector(a)) if op == "×" =>
+            Ok(Some(Value::Vector(a.iter().map(|x| k * x).collect()))),
+        (Value::Vector(a), Value::Num(k)) if op == "×" || op == "÷" => {
+            if op == "÷" && *k == 0.0 { return Err("القسمة على صفر".into()); }
+            Ok(Some(Value::Vector(a.iter()
+                .map(|x| if op == "×" { x * k } else { x / k }).collect())))
+        }
+        (Value::Matrix(a), Value::Matrix(b)) => Ok(Some(match op {
+            "+" | "-" => {
+                if a.len() != b.len()
+                    || a.iter().zip(b).any(|(x, y)| x.len() != y.len()) {
+                    return Err("المصفوفتان يجب أن تتساويا في الرتبة للجمع/الطرح".into());
+                }
+                Value::Matrix(a.iter().zip(b).map(|(x, y)| x.iter().zip(y)
+                    .map(|(u, v)| if op == "+" { u + v } else { u - v })
+                    .collect()).collect())
+            }
+            "×" => {
+                if a[0].len() != b.len() {
+                    return Err("ضرب مصفوفتين: أعمدة الأولى تساوي صفوف الثانية".into());
+                }
+                Value::Matrix(a.iter().map(|row| (0..b[0].len()).map(|j|
+                    row.iter().enumerate().map(|(k, v)| v * b[k][j]).sum())
+                    .collect()).collect())
+            }
+            _ => return Err("عملية غير مدعومة بين مصفوفتين".into()),
+        })),
+        (Value::Matrix(a), Value::Vector(v)) if op == "×" => {
+            if a[0].len() != v.len() {
+                return Err("أعمدة المصفوفة تساوي مركبات المتجه".into());
+            }
+            Ok(Some(Value::Vector(a.iter()
+                .map(|row| row.iter().zip(v).map(|(x, y)| x * y).sum()).collect())))
+        }
+        (Value::Num(k), Value::Matrix(a)) if op == "×" =>
+            Ok(Some(Value::Matrix(a.iter()
+                .map(|row| row.iter().map(|x| k * x).collect()).collect()))),
+        (Value::Matrix(a), Value::Num(k)) if op == "×" || op == "÷" => {
+            if op == "÷" && *k == 0.0 { return Err("القسمة على صفر".into()); }
+            Ok(Some(Value::Matrix(a.iter().map(|row| row.iter()
+                .map(|x| if op == "×" { x * k } else { x / k }).collect()).collect())))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// قائمة أعداد من معاملات الدالة: قائمة واحدة [١، ٢] أو معاملات متفرقة
+fn arg_list(vals: &[Value]) -> Result<Vec<f64>, String> {
+    if vals.len() == 1 {
+        if let Value::Vector(v) = &vals[0] { return Ok(v.clone()); }
+    }
+    vals.iter().map(|v| v.as_num()).collect()
+}
+/// نقطة ثنائية/ثلاثية من قيمة متجه
+fn arg_point(v: &Value) -> Result<Vec<f64>, String> {
+    match v {
+        Value::Vector(p) if p.len() >= 2 => Ok(p.clone()),
+        _ => Err("توقّعت نقطة مثل (١، ٢)".into()),
+    }
+}
+fn point2(vals: &[Value], i: usize) -> Result<[f64; 2], String> {
+    let p = arg_point(vals.get(i).ok_or("معامل مفقود")?)?;
+    Ok([p[0], p[1]])
 }
 
 /// تقييم تعبير. `interp` اختياري لاستدعاء دوال المستخدم؛ عند الرسم نمرر None
@@ -1240,21 +1864,53 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                     _ => {}
                 }
             }
-            vars.get(name).cloned()
-                .ok_or_else(|| format!("الاسم «{}» غير معرّف", name))
+            vars.get(name).cloned().ok_or_else(|| {
+                let cand = vars.keys().map(|k| k.as_str())
+                    .chain(BUILTIN_NAMES.iter().copied());
+                match suggest(name, cand) {
+                    Some(c) => format!("الاسم «{}» غير معرّف — هل تقصد «{}»؟", name, c),
+                    None => format!("الاسم «{}» غير معرّف", name),
+                }
+            })
         }
         Expr::Vector(items) => {
+            // [[١، ٢]، [٣، ٤]] مصفوفة صفوفها متجهات، وغيرها متجه/قائمة أعداد
+            if !items.is_empty()
+                && items.iter().all(|it| matches!(it, Expr::Vector(_))) {
+                let mut rows = Vec::new();
+                for it in items {
+                    match eval_expr_xyz(it, vars, interp.as_deref_mut(), xyz)? {
+                        Value::Vector(r) => rows.push(r),
+                        _ => return Err("صفوف المصفوفة متجهات أعداد".into()),
+                    }
+                }
+                if rows.iter().any(|r| r.len() != rows[0].len()) {
+                    return Err("صفوف المصفوفة يجب أن تتساوى في عدد العناصر".into());
+                }
+                return Ok(Value::Matrix(rows));
+            }
             let mut v = Vec::new();
             for it in items { v.push(eval_expr_xyz(it, vars, interp.as_deref_mut(), xyz)?.as_num()?); }
             Ok(Value::Vector(v))
         }
         Expr::Range(_, _) => Err("الفترة تُستخدم مع «لكل»".into()),
         Expr::Equation(lhs, rhs) => Ok(Value::Equation(
-            (**lhs).clone(), (**rhs).clone(), vars.clone())),
+            (**lhs).clone(), (**rhs).clone(), vars.clone(), None)),
         Expr::Unary(op, a) => {
             let v = eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?;
             match op.as_str() {
-                "-" => Ok(Value::Num(-v.as_num()?)),
+                "-" => Ok(match v {
+                    Value::Complex(x, y) => Value::Complex(-x, -y),
+                    Value::Vector(v) => Value::Vector(v.iter().map(|n| -n).collect()),
+                    Value::Matrix(m) => Value::Matrix(m.iter()
+                        .map(|r| r.iter().map(|n| -n).collect()).collect()),
+                    other => Value::Num(-other.as_num()?),
+                }),
+                // وحدة صريحة: جا(٣٠ درجة) تعمل في الوضعين؛ التحويل لوحدة الوضع الحالي
+                "درجه" => Ok(Value::Num(if angles_degrees(vars) { v.as_num()? }
+                    else { v.as_num()? * std::f64::consts::PI / 180.0 })),
+                "راديان" => Ok(Value::Num(if angles_degrees(vars) {
+                    v.as_num()? * 180.0 / std::f64::consts::PI } else { v.as_num()? })),
                 "ليس" => Ok(Value::Bool(!v.truthy())),
                 _ => Err(format!("عامل أحادي غير معروف {}", op)),
             }
@@ -1283,6 +1939,10 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                 _ => {
                     let l = eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?;
                     let r = eval_expr_xyz(b, vars, interp.as_deref_mut(), xyz)?;
+                    // عمليات الأعداد المركبة والمتجهات والمصفوفات (مكتبة «جبر»)
+                    if let Some(v) = binary_algebra(op, &l, &r)? {
+                        return Ok(v);
+                    }
                     let (x, y) = (l.as_num()?, r.as_num()?);
                     Ok(match op.as_str() {
                         "+" => Value::Num(x + y),
@@ -1305,83 +1965,641 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
             }
         }
         Expr::Call(name, args) => {
+            let funcs = interp.as_ref().map(|i| i.math_funcs.clone());
+            // مكتبة «تحليل»: المعامل الأول دالة (اسمها أو تعبير في س) لا قيمة،
+            // فتُعالج قبل تقييم المعاملات: مماس(د، عند: ١)،
+            // مساحة_تحت_المنحنى(د، من: ٠، إلى: ٢، مستطيلات: ١٠)
+            if ["مماس", "ميل_المماس", "مشتقه", "مساحه_تحت_المنحني",
+                "تكامل_محدد", "نهايه"].contains(&name.as_str()) {
+                if args.len() < 2 {
+                    return Err(format!("«{}» تحتاج دالة وقيمة", name));
+                }
+                let f_expr = match &args[0] {
+                    Expr::Var(fname) => match funcs.as_ref()
+                        .and_then(|f| f.get(fname)) {
+                        Some((params, body)) if params.len() == 1 => {
+                            let var_s = Expr::Var("س".into());
+                            let map: HashMap<&str, &Expr> =
+                                [(params[0].as_str(), &var_s)].into_iter().collect();
+                            subst(body, &map)
+                        }
+                        _ => return Err(format!(
+                            "الدالة «{}» غير معرّفة — عرّفها أولًا مثل: {}(س) = س²",
+                            fname, fname)),
+                    },
+                    other => match &funcs {
+                        Some(f) => inline_math(other, f, 0),
+                        None => other.clone(),
+                    },
+                };
+                let mut nums = Vec::new();
+                for a in &args[1..] {
+                    nums.push(eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?
+                        .as_num()?);
+                }
+                return Ok(match name.as_str() {
+                    "مماس" => {
+                        let at = nums[0];
+                        let m = derivative_at(&f_expr, vars, at);
+                        let y0 = eval_at(&f_expr, vars, at, 0.0, 0.0);
+                        // ص = م(س - أ) + د(أ) معادلة خط المماس
+                        Value::Equation(
+                            Expr::Var("ص".into()),
+                            Expr::Binary("+".into(),
+                                Box::new(Expr::Binary("×".into(),
+                                    Box::new(Expr::Num(m)),
+                                    Box::new(Expr::Var("س".into())))),
+                                Box::new(Expr::Num(y0 - m * at))),
+                            vars.clone(), None)
+                    }
+                    "ميل_المماس" | "مشتقه" =>
+                        Value::Num(derivative_at(&f_expr, vars, nums[0])),
+                    "نهايه" => {
+                        // نهاية د عند نقطة: تقريب عددي من الجانبين
+                        let (at, h) = (nums[0], 1e-6);
+                        let l = eval_at(&f_expr, vars, at - h, 0.0, 0.0);
+                        let r = eval_at(&f_expr, vars, at + h, 0.0, 0.0);
+                        if l.is_nan() || r.is_nan()
+                            || (l - r).abs() > 1e-3 * (1.0 + l.abs()) {
+                            return Err("النهاية غير موجودة عند هذه النقطة (الجانبان مختلفان)".into());
+                        }
+                        Value::Num((l + r) / 2.0)
+                    }
+                    _ => {
+                        if nums.len() < 2 {
+                            return Err("«مساحة_تحت_المنحنى» تحتاج حدين: من، إلى".into());
+                        }
+                        Value::Shape(Box::new(Shape2D::AreaUnder {
+                            expr: f_expr, env: vars.clone(),
+                            a: nums[0], b: nums[1],
+                            riemann: nums.get(2).map(|n| (*n as usize).max(1)),
+                        }))
+                    }
+                });
+            }
             let mut vals = Vec::new();
             for a in args { vals.push(eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?); }
             let nums: Vec<f64> = vals.iter().map(|v| v.as_num()).collect::<Result<_, _>>()
                 .unwrap_or_default();
+            // دالة عرّفها المستخدم تتغلب على اسم جاهز بنفس الاسم
+            // (مثل دالة مربع(س) مع شكل «مربع» الجاهز)
+            let user_defined = interp.as_ref().map(|i|
+                i.math_funcs.contains_key(name) || i.funcs.contains_key(name))
+                .unwrap_or(false);
+            if user_defined {
+                if let Some(it) = interp.as_deref_mut() {
+                    if let Some(v) = it.call_user(name, vals.clone())? {
+                        return Ok(v);
+                    }
+                }
+            }
             let need = |n: usize| -> Result<(), String> {
                 if nums.len() >= n { Ok(()) }
                 else { Err(format!("«{}» تحتاج {} معاملًا على الأقل", name, n)) }
             };
             match name.as_str() {
                 // دوال رياضية بأسمائها المدرسية
-                "جا" | "sin" => { need(1)?; Ok(Value::Num(nums[0].sin())) }
-                "جتا" | "cos" => { need(1)?; Ok(Value::Num(nums[0].cos())) }
-                "ظا" | "tan" => { need(1)?; Ok(Value::Num(nums[0].tan())) }
-                "قوس_جا" => { need(1)?; Ok(Value::Num(nums[0].asin())) }
-                "قوس_جتا" => { need(1)?; Ok(Value::Num(nums[0].acos())) }
-                "قوس_ظا" => { need(1)?; Ok(Value::Num(nums[0].atan())) }
+                "جا" | "sin" => { need(1)?; Ok(Value::Num(to_rad(nums[0], vars).sin())) }
+                "جتا" | "cos" => { need(1)?; Ok(Value::Num(to_rad(nums[0], vars).cos())) }
+                "ظا" | "tan" => { need(1)?; Ok(Value::Num(to_rad(nums[0], vars).tan())) }
+                // مقلوبات الدوال المثلثية بمصطلح المنهج المصري: قا، قتا، ظتا
+                "قا" => { need(1)?; Ok(Value::Num(1.0 / to_rad(nums[0], vars).cos())) }
+                "قتا" => { need(1)?; Ok(Value::Num(1.0 / to_rad(nums[0], vars).sin())) }
+                "ظتا" => { need(1)?; Ok(Value::Num(1.0 / to_rad(nums[0], vars).tan())) }
+                "قوس_جا" | "جا_عكسيه" => { need(1)?; Ok(Value::Num(from_rad(nums[0].asin(), vars))) }
+                "قوس_جتا" | "جتا_عكسيه" => { need(1)?; Ok(Value::Num(from_rad(nums[0].acos(), vars))) }
+                "قوس_ظا" | "ظا_عكسيه" => { need(1)?; Ok(Value::Num(from_rad(nums[0].atan(), vars))) }
                 "جذر" | "sqrt" => { need(1)?; Ok(Value::Num(nums[0].sqrt())) }
-                "لو" | "log" => { need(1)?; Ok(Value::Num(nums[0].ln())) }
-                "مطلق" | "abs" => { need(1)?; Ok(Value::Num(nums[0].abs())) }
-                "اس" | "exp" => { need(1)?; Ok(Value::Num(nums[0].exp())) }
+                // في منهج مصر: لو للأساس ١٠، ولو_هـ للوغاريتم الطبيعي
+                "لو" | "log" => { need(1)?; Ok(Value::Num(nums[0].log10())) }
+                "لو_ه" | "ln" => { need(1)?; Ok(Value::Num(nums[0].ln())) }
+                // المقياس: قيمة مطلقة لعدد، ومقياس عدد مركب، ومعيار متجه
+                "مطلق" | "مقياس" | "معيار" | "abs" => Ok(Value::Num(match vals.first() {
+                    Some(Value::Complex(a, b)) => (a * a + b * b).sqrt(),
+                    Some(Value::Vector(v)) =>
+                        v.iter().map(|x| x * x).sum::<f64>().sqrt(),
+                    _ => { need(1)?; nums[0].abs() }
+                })),
+                "اس" | "اسي" | "exp" => { need(1)?; Ok(Value::Num(nums[0].exp())) }
+                // ===== مكتبة «هندسة»: قياس وأدوات مدرسية =====
+                "مساحه" | "محيط" | "حجم" | "مساحه_سطحيه" | "المساحه_السطحيه" => {
+                    let v = vals.first().ok_or("معامل مفقود")?;
+                    let (area, per, vol, surf) = match v {
+                        Value::Solid(s) => {
+                            let (vol, surf) = solid_measure(s).ok_or(
+                                "لا صيغة قياس مغلقة لهذا المجسّم (بوليان/سهم)")?;
+                            (surf, 0.0, vol, surf)
+                        }
+                        Value::Shape(s) => {
+                            let (area, per) = shape_measure(s).ok_or(
+                                "لا مساحة/محيط لهذا الشكل")?;
+                            (area, per, 0.0, area)
+                        }
+                        _ => return Err("القياس لشكل هندسي أو مجسّم".into()),
+                    };
+                    Ok(Value::Num(match name.as_str() {
+                        "مساحه" => area, "محيط" => per,
+                        "حجم" => vol, _ => surf,
+                    }))
+                }
+                "مسافه" => {
+                    if vals.len() >= 4 && nums.len() >= 4 {
+                        Ok(Value::Num(((nums[0] - nums[2]).powi(2)
+                            + (nums[1] - nums[3]).powi(2)).sqrt()))
+                    } else {
+                        let a = arg_point(vals.first().ok_or("نقطة مفقودة")?)?;
+                        let b = arg_point(vals.get(1).ok_or("نقطة مفقودة")?)?;
+                        if a.len() != b.len() {
+                            return Err("النقطتان من البعد نفسه".into());
+                        }
+                        Ok(Value::Num(a.iter().zip(&b)
+                            .map(|(x, y)| (x - y).powi(2)).sum::<f64>().sqrt()))
+                    }
+                }
+                "نقطه" => {
+                    need(2)?;
+                    Ok(Value::Shape(Box::new(Shape2D::Points(
+                        vec![[nums[0], nums[1]]]))))
+                }
+                "قطعه_مستقيمه" => {
+                    let (a, b) = if vals.len() >= 4 && nums.len() >= 4 {
+                        ([nums[0], nums[1]], [nums[2], nums[3]])
+                    } else { (point2(&vals, 0)?, point2(&vals, 1)?) };
+                    Ok(Value::Shape(Box::new(Shape2D::Segment(a, b))))
+                }
+                "شعاع" => {
+                    let a = point2(&vals, 0)?;
+                    let b = point2(&vals, 1)?;
+                    Ok(Value::Shape(Box::new(Shape2D::Ray(a,
+                        [b[0] - a[0], b[1] - a[1]]))))
+                }
+                "مثلث" => {
+                    let pts = if vals.len() >= 6 && nums.len() >= 6 {
+                        vec![[nums[0], nums[1]], [nums[2], nums[3]],
+                             [nums[4], nums[5]]]
+                    } else {
+                        vec![point2(&vals, 0)?, point2(&vals, 1)?, point2(&vals, 2)?]
+                    };
+                    Ok(Value::Shape(Box::new(Shape2D::Polygon(pts, true))))
+                }
+                "مضلع_منتظم" => {
+                    need(2)?;
+                    let n = nums[0] as usize;
+                    if n < 3 { return Err("المضلع المنتظم ٣ أضلاع على الأقل".into()); }
+                    let center = if vals.len() >= 3 {
+                        point2(&vals, 2).unwrap_or([0.0, 0.0])
+                    } else { [0.0, 0.0] };
+                    let pts = (0..n).map(|i| {
+                        let th = std::f64::consts::PI / 2.0
+                            + 2.0 * std::f64::consts::PI * i as f64 / n as f64;
+                        [center[0] + nums[1] * th.cos(),
+                         center[1] + nums[1] * th.sin()]
+                    }).collect();
+                    Ok(Value::Shape(Box::new(Shape2D::Polygon(pts, true))))
+                }
+                "دايره" => {
+                    // دائرة(نق) أو دائرة(نق، المركز) أو دائرة(المركز، نق)
+                    let (center, r) = match (vals.first(), vals.get(1)) {
+                        (Some(Value::Num(r)), Some(_)) =>
+                            (point2(&vals, 1).unwrap_or([0.0, 0.0]), *r),
+                        (Some(_), Some(Value::Num(r))) =>
+                            (point2(&vals, 0)?, *r),
+                        (Some(Value::Num(r)), None) => ([0.0, 0.0], *r),
+                        _ => return Err("«دائرة» تحتاج نصف القطر".into()),
+                    };
+                    Ok(Value::Shape(Box::new(Shape2D::Circle(center, r))))
+                }
+                "منشور" | "هرم" => {
+                    need(2)?;
+                    // منشور(ضلع القاعدة، الارتفاع) ثلاثي، أو
+                    // منشور(عدد الأضلاع، نصف قطر القاعدة، الارتفاع) منتظم
+                    let (n, r, h) = if args.len() >= 3 {
+                        (nums[0] as usize, dyn_of(&args[1], vars, funcs.as_ref()),
+                         dyn_of(&args[2], vars, funcs.as_ref()))
+                    } else {
+                        // مثلث متساوي الأضلاع ضلعه ل: نصف قطر دائرته المحيطة ل/√٣
+                        (3, dyn_of(&Expr::Binary("÷".into(),
+                                Box::new(args[0].clone()),
+                                Box::new(Expr::Num(3.0f64.sqrt()))),
+                            vars, funcs.as_ref()),
+                         dyn_of(&args[1], vars, funcs.as_ref()))
+                    };
+                    if n < 3 { return Err("قاعدة المنشور/الهرم ٣ أضلاع على الأقل".into()); }
+                    Ok(Value::Solid(Box::new(if name == "منشور" {
+                        Solid::Prism(n, r, h)
+                    } else {
+                        Solid::Pyramid(n, r, h)
+                    })))
+                }
+                "سهم" => {
+                    let a = arg_point(vals.first().ok_or("نقطة بداية مفقودة")?)?;
+                    let b = arg_point(vals.get(1).ok_or("نقطة نهاية مفقودة")?)?;
+                    let p3 = |p: &[f64]| [p[0], p[1], *p.get(2).unwrap_or(&0.0)];
+                    Ok(Value::Solid(Box::new(Solid::Arrow(p3(&a), p3(&b)))))
+                }
+                "شفافيه" => {
+                    match vals.first() {
+                        Some(Value::Solid(s)) => {
+                            need(2)?;
+                            Ok(Value::Solid(Box::new(Solid::Transparent(
+                                s.clone(), dyn_of(&args[1], vars, funcs.as_ref())))))
+                        }
+                        _ => Err("«شفافية» تعمل على مجسّم: شفافية(كرة(٢)، ٠٫٥)".into()),
+                    }
+                }
+                "مقطع" => {
+                    match vals.first() {
+                        Some(Value::Solid(s)) => {
+                            let axis = match args.get(1) {
+                                Some(Expr::Var(n)) if n == "س" => 0,
+                                Some(Expr::Var(n)) if n == "ص" => 1,
+                                Some(Expr::Var(n)) if n == "ع" => 2,
+                                _ => return Err(
+                                    "«مقطع» يحتاج محورًا: مقطع(المجسّم، ع، ٠)".into()),
+                            };
+                            let at = args.get(2).ok_or("قيمة مستوى القطع مفقودة")?;
+                            Ok(Value::Solid(Box::new(Solid::Section(
+                                s.clone(), axis, dyn_of(at, vars, funcs.as_ref())))))
+                        }
+                        _ => Err("«مقطع» يعمل على مجسّم".into()),
+                    }
+                }
+                // ===== مكتبة «جبر»: متجهات ومصفوفات وأعداد مركبة =====
+                "متجه" => Ok(Value::Vector(nums.clone())),
+                "ضرب_قياسي" | "قياسي" | "الضرب_القياسي" => {
+                    let a = arg_point(vals.first().ok_or("متجه مفقود")?)?;
+                    let b = arg_point(vals.get(1).ok_or("متجه مفقود")?)?;
+                    if a.len() != b.len() {
+                        return Err("المتجهان يجب أن يتساويا في عدد المركبات".into());
+                    }
+                    Ok(Value::Num(a.iter().zip(&b).map(|(x, y)| x * y).sum()))
+                }
+                "ضرب_اتجاهي" | "اتجاهي" | "الضرب_الاتجاهي" => {
+                    let a = arg_point(vals.first().ok_or("متجه مفقود")?)?;
+                    let b = arg_point(vals.get(1).ok_or("متجه مفقود")?)?;
+                    let p3 = |p: &[f64]| [p[0], p[1], *p.get(2).unwrap_or(&0.0)];
+                    Ok(Value::Vector(cross(p3(&a), p3(&b)).to_vec()))
+                }
+                "زاويه_بين" | "الزاويه_بين_متجهين" => {
+                    let a = arg_point(vals.first().ok_or("متجه مفقود")?)?;
+                    let b = arg_point(vals.get(1).ok_or("متجه مفقود")?)?;
+                    let dot: f64 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
+                    let na = a.iter().map(|x| x * x).sum::<f64>().sqrt();
+                    let nb = b.iter().map(|x| x * x).sum::<f64>().sqrt();
+                    if na == 0.0 || nb == 0.0 {
+                        return Err("الزاوية بين متجهين غير صفريين".into());
+                    }
+                    Ok(Value::Num(from_rad(
+                        (dot / (na * nb)).clamp(-1.0, 1.0).acos(), vars)))
+                }
+                "مصفوفه" => {
+                    match vals.first() {
+                        Some(Value::Matrix(m)) => Ok(Value::Matrix(m.clone())),
+                        _ => Err("«مصفوفة» صفوفها متجهات: مصفوفة([[١، ٢]، [٣، ٤]])".into()),
+                    }
+                }
+                "محدد" | "محدد_مصفوفه" | "المحدد" => match vals.first() {
+                    Some(Value::Matrix(m)) => Ok(Value::Num(determinant(m)?)),
+                    _ => Err("«محدد» يعمل على مصفوفة مربعة".into()),
+                },
+                "معكوس" | "معكوس_مصفوفه" | "المعكوس_الضربي" => match vals.first() {
+                    Some(Value::Matrix(m)) => Ok(Value::Matrix(matrix_inverse(m)?)),
+                    Some(Value::Num(n)) => {
+                        if *n == 0.0 { return Err("القسمة على صفر".into()); }
+                        Ok(Value::Num(1.0 / n))
+                    }
+                    _ => Err("«معكوس» يعمل على مصفوفة مربعة".into()),
+                },
+                "منقوله" | "منقول_مصفوفه" | "منقوله_المصفوفه" => match vals.first() {
+                    Some(Value::Matrix(m)) => Ok(Value::Matrix(
+                        (0..m[0].len()).map(|j| m.iter().map(|r| r[j]).collect())
+                            .collect())),
+                    _ => Err("«منقولة» تعمل على مصفوفة".into()),
+                },
+                "عدد_مركب" => {
+                    need(2)?;
+                    Ok(Value::Complex(nums[0], nums[1]))
+                }
+                "مرافق" => match vals.first() {
+                    Some(Value::Complex(a, b)) => Ok(Value::Complex(*a, -*b)),
+                    _ => Err("«مرافق» يعمل على عدد مركب".into()),
+                },
+                "جزء_حقيقي" => match vals.first() {
+                    Some(Value::Complex(a, _)) => Ok(Value::Num(*a)),
+                    Some(Value::Num(n)) => Ok(Value::Num(*n)),
+                    _ => Err("«جزء_حقيقي» يعمل على عدد مركب".into()),
+                },
+                "جزء_تخيلي" => match vals.first() {
+                    Some(Value::Complex(_, b)) => Ok(Value::Num(*b)),
+                    Some(Value::Num(_)) => Ok(Value::Num(0.0)),
+                    _ => Err("«جزء_تخيلي» يعمل على عدد مركب".into()),
+                },
+                // السعة: زاوية العدد المركب على مستوى أرجاند
+                "سعه" => match vals.first() {
+                    Some(Value::Complex(a, b)) =>
+                        Ok(Value::Num(from_rad(b.atan2(*a), vars))),
+                    _ => Err("«سعة» تعمل على عدد مركب".into()),
+                },
+                // ===== مكتبة «إحصاء» =====
+                "متوسط" | "الوسط_الحسابي" | "وسيط" | "منوال" | "انحراف_معياري"
+                | "تباين" | "مدي" | "المدي" => {
+                    let mut data = arg_list(&vals)?;
+                    if data.is_empty() { return Err("قائمة بيانات فارغة".into()); }
+                    let mean = data.iter().sum::<f64>() / data.len() as f64;
+                    Ok(match name.as_str() {
+                        "متوسط" | "الوسط_الحسابي" => Value::Num(mean),
+                        "وسيط" => {
+                            data.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                            let n = data.len();
+                            Value::Num(if n % 2 == 1 { data[n / 2] }
+                                       else { (data[n / 2 - 1] + data[n / 2]) / 2.0 })
+                        }
+                        "منوال" => {
+                            let mut best: Vec<f64> = Vec::new();
+                            let mut best_n = 0usize;
+                            for x in &data {
+                                let c = data.iter().filter(|y| *y == x).count();
+                                if c > best_n { best_n = c; best = vec![*x]; }
+                                else if c == best_n && !best.contains(x) {
+                                    best.push(*x);
+                                }
+                            }
+                            if best.len() == 1 { Value::Num(best[0]) }
+                            else { Value::Vector(best) }
+                        }
+                        "تباين" => Value::Num(data.iter()
+                            .map(|x| (x - mean).powi(2)).sum::<f64>()
+                            / data.len() as f64),
+                        "انحراف_معياري" => Value::Num((data.iter()
+                            .map(|x| (x - mean).powi(2)).sum::<f64>()
+                            / data.len() as f64).sqrt()),
+                        _ => Value::Num(data.iter().cloned()
+                            .fold(f64::NEG_INFINITY, f64::max)
+                            - data.iter().cloned().fold(f64::INFINITY, f64::min)),
+                    })
+                }
+                "معامل_الارتباط" | "انحدار_خطي" | "خط_الانحدار" | "نقاط_تشتت" | "شكل_انتشاري" => {
+                    // قائمتا س وص، أو مصفوفة نقاط صفوفها (س، ص)
+                    let (xs, ys): (Vec<f64>, Vec<f64>) =
+                        if let Some(Value::Matrix(rows)) = vals.first() {
+                            (rows.iter().map(|r| r[0]).collect(),
+                             rows.iter().map(|r| r[1]).collect())
+                        } else if vals.len() >= 2 {
+                            (arg_list(&vals[0..1])?, arg_list(&vals[1..2])?)
+                        } else {
+                            return Err("تحتاج قائمتين أو نقاطًا [[س، ص]، ...]".into());
+                        };
+                    if xs.len() != ys.len() || xs.is_empty() {
+                        return Err("قائمتا س وص متساويتا الطول وغير فارغتين".into());
+                    }
+                    if name == "نقاط_تشتت" || name == "شكل_انتشاري" {
+                        return Ok(Value::Shape(Box::new(Shape2D::Points(
+                            xs.iter().zip(&ys).map(|(x, y)| [*x, *y]).collect()))));
+                    }
+                    let n = xs.len() as f64;
+                    let mx = xs.iter().sum::<f64>() / n;
+                    let my = ys.iter().sum::<f64>() / n;
+                    let sxy: f64 = xs.iter().zip(&ys)
+                        .map(|(x, y)| (x - mx) * (y - my)).sum();
+                    let sxx: f64 = xs.iter().map(|x| (x - mx).powi(2)).sum();
+                    let syy: f64 = ys.iter().map(|y| (y - my).powi(2)).sum();
+                    if sxx == 0.0 {
+                        return Err("كل قيم س متساوية فلا خط انحدار".into());
+                    }
+                    if name == "معامل_الارتباط" {
+                        if syy == 0.0 {
+                            return Err("كل قيم ص متساوية فلا معامل ارتباط".into());
+                        }
+                        Ok(Value::Num(sxy / (sxx * syy).sqrt()))
+                    } else {
+                        // خط الانحدار ص = م س + ب بطريقة المربعات الصغرى
+                        let m = sxy / sxx;
+                        let b = my - m * mx;
+                        Ok(Value::Equation(
+                            Expr::Var("ص".into()),
+                            Expr::Binary("+".into(),
+                                Box::new(Expr::Binary("×".into(),
+                                    Box::new(Expr::Num(m)),
+                                    Box::new(Expr::Var("س".into())))),
+                                Box::new(Expr::Num(b))),
+                            vars.clone(), None))
+                    }
+                }
                 // مجسمات بدائية
-                "كرة" => {
+                "كره" => {
                     need(1)?;
                     if nums[0] <= 0.0 { return Err("الكرة تحتاج نصف قطر موجبًا".into()); }
-                    Ok(Value::Solid(Box::new(Solid::Sphere(dyn_of(&args[0], vars)))))
+                    Ok(Value::Solid(Box::new(Solid::Sphere(dyn_of(&args[0], vars, funcs.as_ref())))))
                 }
                 "مكعب" => {
                     need(1)?;
                     let (x, y, z) = if args.len() >= 3 {
-                        (dyn_of(&args[0], vars), dyn_of(&args[1], vars), dyn_of(&args[2], vars))
+                        (dyn_of(&args[0], vars, funcs.as_ref()), dyn_of(&args[1], vars, funcs.as_ref()), dyn_of(&args[2], vars, funcs.as_ref()))
                     } else {
-                        let d = dyn_of(&args[0], vars);
+                        let d = dyn_of(&args[0], vars, funcs.as_ref());
                         (d.clone(), d.clone(), d)
                     };
                     Ok(Value::Solid(Box::new(Solid::Cube(x, y, z))))
                 }
-                "اسطوانة" => {
+                "اسطوانه" => {
                     need(2)?;
                     Ok(Value::Solid(Box::new(Solid::Cylinder(
-                        dyn_of(&args[0], vars), dyn_of(&args[1], vars)))))
+                        dyn_of(&args[0], vars, funcs.as_ref()), dyn_of(&args[1], vars, funcs.as_ref())))))
                 }
                 "مخروط" => {
                     need(2)?;
                     Ok(Value::Solid(Box::new(Solid::Cone(
-                        dyn_of(&args[0], vars), dyn_of(&args[1], vars)))))
+                        dyn_of(&args[0], vars, funcs.as_ref()), dyn_of(&args[1], vars, funcs.as_ref())))))
                 }
-                "طورس" => {
+                "طورس" | "حلقه" => {
                     need(2)?;
                     Ok(Value::Solid(Box::new(Solid::Torus(
-                        dyn_of(&args[0], vars), dyn_of(&args[1], vars)))))
+                        dyn_of(&args[0], vars, funcs.as_ref()), dyn_of(&args[1], vars, funcs.as_ref())))))
+                }
+                // أشكال رباعية بمصطلحات المنهج (مملوءة، متمركزة حول الأصل)
+                "مربع" | "مستطيل" | "متوازي_اضلاع" | "معين" | "شبه_منحرف" => {
+                    need(1)?;
+                    let (a, b) = (nums[0], *nums.get(1).unwrap_or(&nums[0]));
+                    let pts = match name.as_str() {
+                        "مربع" => vec![[-a/2.0,-a/2.0],[a/2.0,-a/2.0],
+                                       [a/2.0,a/2.0],[-a/2.0,a/2.0]],
+                        "مستطيل" => vec![[-a/2.0,-b/2.0],[a/2.0,-b/2.0],
+                                         [a/2.0,b/2.0],[-a/2.0,b/2.0]],
+                        // متوازي أضلاع: القاعدة والارتفاع وإزاحة اختيارية
+                        "متوازي_اضلاع" => {
+                            let sh = nums.get(2).copied().unwrap_or(b * 0.4);
+                            vec![[-a/2.0,-b/2.0],[a/2.0,-b/2.0],
+                                 [a/2.0+sh,b/2.0],[-a/2.0+sh,b/2.0]]
+                        }
+                        // معين: طولا القطرين
+                        "معين" => vec![[a/2.0,0.0],[0.0,b/2.0],
+                                       [-a/2.0,0.0],[0.0,-b/2.0]],
+                        // شبه منحرف: القاعدتان والارتفاع
+                        _ => {
+                            let h = nums.get(2).copied().unwrap_or(2.0);
+                            vec![[-a/2.0,-h/2.0],[a/2.0,-h/2.0],
+                                 [b/2.0,h/2.0],[-b/2.0,h/2.0]]
+                        }
+                    };
+                    Ok(Value::Shape(Box::new(Shape2D::Polygon(pts, true))))
+                }
+                "متوازي_مستطيلات" => {
+                    need(3)?;
+                    Ok(Value::Solid(Box::new(Solid::Cube(
+                        dyn_of(&args[0], vars, funcs.as_ref()),
+                        dyn_of(&args[1], vars, funcs.as_ref()),
+                        dyn_of(&args[2], vars, funcs.as_ref())))))
+                }
+                "خط_مستقيم" => {
+                    let a = point2(&vals, 0)?;
+                    let b = point2(&vals, 1)?;
+                    let d = [b[0]-a[0], b[1]-a[1]];
+                    let len = (d[0]*d[0]+d[1]*d[1]).sqrt().max(1e-9);
+                    Ok(Value::Shape(Box::new(Shape2D::Segment(
+                        [a[0]-d[0]/len*8.0, a[1]-d[1]/len*8.0],
+                        [b[0]+d[0]/len*8.0, b[1]+d[1]/len*8.0]))))
+                }
+                // عاملي العدد ن! بمصطلح المنهج «مضروب العدد»
+                "عاملي" => {
+                    need(1)?;
+                    if nums[0] < 0.0 || nums[0].fract() != 0.0 {
+                        return Err("العاملي لعدد صحيح غير سالب".into());
+                    }
+                    Ok(Value::Num((1..=nums[0] as u64)
+                        .map(|i| i as f64).product()))
+                }
+                // القانون العام لحل المعادلة التربيعية والمميز
+                "مميز" => {
+                    need(3)?;
+                    Ok(Value::Num(nums[1]*nums[1] - 4.0*nums[0]*nums[2]))
+                }
+                "حل_معادله_تربيعيه" | "القانون_العام" => {
+                    need(3)?;
+                    let (a, b, c) = (nums[0], nums[1], nums[2]);
+                    if a == 0.0 {
+                        return Err("معامل س² صفر فليست معادلة تربيعية".into());
+                    }
+                    let disc = b*b - 4.0*a*c;
+                    if disc >= 0.0 {
+                        let r = disc.sqrt();
+                        Ok(Value::Vector(vec![
+                            (-b + r) / (2.0*a), (-b - r) / (2.0*a)]))
+                    } else {
+                        let r = (-disc).sqrt();
+                        Ok(Value::Str(format!("{} ، {}",
+                            Value::Complex(-b/(2.0*a), r/(2.0*a)).display(),
+                            Value::Complex(-b/(2.0*a), -r/(2.0*a)).display())))
+                    }
+                }
+                // المتتاليات الحسابية والهندسية: الحد العام والمجموع
+                "حد_متتاليه_حسابيه" => {
+                    need(3)?; // الحد الأول، الأساس، رتبة الحد
+                    Ok(Value::Num(nums[0] + (nums[2]-1.0)*nums[1]))
+                }
+                "مجموع_متتاليه_حسابيه" => {
+                    need(3)?;
+                    let n = nums[2];
+                    Ok(Value::Num(n/2.0 * (2.0*nums[0] + (n-1.0)*nums[1])))
+                }
+                "حد_متتاليه_هندسيه" => {
+                    need(3)?; // الحد الأول، الأساس، رتبة الحد
+                    Ok(Value::Num(nums[0] * nums[1].powf(nums[2]-1.0)))
+                }
+                "مجموع_متتاليه_هندسيه" => {
+                    need(3)?;
+                    let (a, r, n) = (nums[0], nums[1], nums[2]);
+                    if (r - 1.0).abs() < 1e-12 {
+                        Ok(Value::Num(a * n))
+                    } else {
+                        Ok(Value::Num(a * (r.powf(n) - 1.0) / (r - 1.0)))
+                    }
+                }
+                // الصورة المثلثية/القطبية لعدد مركب: ل(جتا θ + ت جا θ)
+                "صوره_مثلثيه" | "صوره_قطبيه" => {
+                    match vals.first() {
+                        Some(Value::Complex(re, im)) => {
+                            let l = (re*re + im*im).sqrt();
+                            let th = im.atan2(*re).to_degrees();
+                            Ok(Value::Str(format!(
+                                "{} (جتا {}° + ت جا {}°)",
+                                Value::Num(l).display(), Value::Num(th).display(), Value::Num(th).display())))
+                        }
+                        _ => Err("الصورة المثلثية لعدد مركب".into()),
+                    }
                 }
                 _ => {
                     if let Some(it) = interp.as_deref_mut() {
-                        if let Some(v) = it.call_user(name, vals)? {
+                        if let Some(v) = it.call_user(name, vals.clone())? {
                             return Ok(v);
                         }
                     }
-                    Err(format!("الدالة «{}» غير معرّفة", name))
+                    let cand = vars.keys().map(|k| k.as_str())
+                        .chain(BUILTIN_NAMES.iter().copied());
+                    Err(match suggest(name, cand) {
+                        Some(c) => format!("الدالة «{}» غير معرّفة — هل تقصد «{}»؟", name, c),
+                        None => format!("الدالة «{}» غير معرّفة", name),
+                    })
                 }
             }
         }
         Expr::Method(obj, name, args) => {
+            let funcs = interp.as_ref().map(|i| i.math_funcs.clone());
             let base = eval_expr_xyz(obj, vars, interp.as_deref_mut(), xyz)?;
+            // طرق على غير المجسمات: مستطيلات ريمان، تدرج معادلة، قياس
+            match (&base, name.as_str()) {
+                (Value::Shape(s), "مستطيلات") => {
+                    let n = match args.first() {
+                        Some(a) => eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?
+                            .as_num()? as usize,
+                        None => return Err("«مستطيلات» تحتاج عددًا".into()),
+                    };
+                    return Ok(match &**s {
+                        Shape2D::AreaUnder { expr, env, a, b, .. } =>
+                            Value::Shape(Box::new(Shape2D::AreaUnder {
+                                expr: expr.clone(), env: env.clone(),
+                                a: *a, b: *b, riemann: Some(n.max(1)) })),
+                        _ => return Err(
+                            "«مستطيلات» للمساحة تحت المنحنى فقط".into()),
+                    });
+                }
+                (Value::Equation(lhs, rhs, env, _), "لون") => {
+                    let c = match args.first() {
+                        Some(a) => eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?,
+                        None => return Err("«لوّن» تحتاج لونًا أو تدرجًا".into()),
+                    };
+                    return Ok(match c {
+                        Value::Gradient(g) => Value::Equation(
+                            lhs.clone(), rhs.clone(), env.clone(), Some(g)),
+                        _ => return Err(
+                            "لوّن المعادلة بتدرج: حراري/طبوغرافي/بحري".into()),
+                    });
+                }
+                (Value::Shape(s), "مساحه" | "محيط") => {
+                    let (area, per) = shape_measure(s)
+                        .ok_or("لا مساحة/محيط لهذا الشكل")?;
+                    return Ok(Value::Num(if name == "مساحه" { area } else { per }));
+                }
+                (Value::Solid(s), "حجم" | "مساحه_سطحيه" | "مساحه") => {
+                    let (vol, surf) = solid_measure(s)
+                        .ok_or("لا صيغة قياس مغلقة لهذا المجسّم")?;
+                    return Ok(Value::Num(if name == "حجم" { vol } else { surf }));
+                }
+                _ => {}
+            }
             let solid = match base {
                 Value::Solid(s) => *s,
                 _ => return Err(format!("الطريقة «{}» تعمل على مجسّم", name)),
             };
             match name.as_str() {
-                "حرك" => {
+                "حرك" | "انسحب" => {
                     let mut t = [Dyn::Const(0.0), Dyn::Const(0.0), Dyn::Const(0.0)];
                     for (i, a) in args.iter().take(3).enumerate() {
                         eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?.as_num()?;
-                        t[i] = dyn_of(a, vars);
+                        t[i] = dyn_of(a, vars, funcs.as_ref());
                     }
                     Ok(Value::Solid(Box::new(Solid::Translate(Box::new(solid), t))))
                 }
-                "دور" => {
+                "دور" | "ادر" => {
                     // دوّر(ع، ٤٥ درجة) — المحور اسم متغير س/ص/ع
                     let axis = match args.first() {
                         Some(Expr::Var(n)) if n == "س" => 0,
@@ -1392,7 +2610,12 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                     let angle = match args.get(1) {
                         Some(a) => {
                             eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?.as_num()?;
-                            dyn_of(a, vars)
+                            // SDF يعمل بالراديان دائمًا: في وضع الدرجات نحوّل
+                            let a2 = if angles_degrees(vars) {
+                                Expr::Binary("×".into(), Box::new(a.clone()),
+                                    Box::new(Expr::Num(std::f64::consts::PI / 180.0)))
+                            } else { a.clone() };
+                            dyn_of(&a2, vars, funcs.as_ref())
                         }
                         None => return Err("«دوّر» تحتاج زاوية".into()),
                     };
@@ -1402,7 +2625,7 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                     let f = match args.first() {
                         Some(a) => {
                             eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?.as_num()?;
-                            dyn_of(a, vars)
+                            dyn_of(a, vars, funcs.as_ref())
                         }
                         None => return Err("«كبّر» تحتاج معاملًا".into()),
                     };
@@ -1419,7 +2642,48 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                         _ => Err("«لوّن» تحتاج لونًا".into()),
                     }
                 }
-                _ => Err(format!("الطريقة «{}» غير معروفة", name)),
+                "شفافيه" => {
+                    let a = match args.first() {
+                        Some(a) => {
+                            eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?.as_num()?;
+                            dyn_of(a, vars, funcs.as_ref())
+                        }
+                        None => return Err("«شفافية» تحتاج درجة عتامة ٠..١".into()),
+                    };
+                    Ok(Value::Solid(Box::new(
+                        Solid::Transparent(Box::new(solid), a))))
+                }
+                "مقطع" => {
+                    let axis = match args.first() {
+                        Some(Expr::Var(n)) if n == "س" => 0,
+                        Some(Expr::Var(n)) if n == "ص" => 1,
+                        Some(Expr::Var(n)) if n == "ع" => 2,
+                        _ => return Err("«مقطع» يحتاج محورًا: س أو ص أو ع".into()),
+                    };
+                    let at = match args.get(1) {
+                        Some(a) => {
+                            eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?.as_num()?;
+                            dyn_of(a, vars, funcs.as_ref())
+                        }
+                        None => return Err("«مقطع» يحتاج قيمة مستوى القطع".into()),
+                    };
+                    Ok(Value::Solid(Box::new(
+                        Solid::Section(Box::new(solid), axis, at))))
+                }
+                "انعكس" => {
+                    let axis = match args.first() {
+                        Some(Expr::Var(n)) if n == "س" => 0,
+                        Some(Expr::Var(n)) if n == "ص" => 1,
+                        Some(Expr::Var(n)) if n == "ع" => 2,
+                        _ => return Err("«انعكس» يحتاج محورًا: س أو ص أو ع".into()),
+                    };
+                    Ok(Value::Solid(Box::new(
+                        Solid::Reflect(Box::new(solid), axis))))
+                }
+                _ => Err(match suggest(name, ["حرك", "انسحب", "دور", "ادر", "كبر", "لون", "شفافيه", "مقطع", "مستطيلات", "انعكس"].iter().copied()) {
+                    Some(c) => format!("الطريقة «{}» غير معروفة — هل تقصد «{}»؟", name, c),
+                    None => format!("الطريقة «{}» غير معروفة", name),
+                }),
             }
         }
     }
@@ -1457,6 +2721,15 @@ impl Canvas {
         for i in 0..=steps {
             let t = i as f64 / steps as f64;
             self.disc(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, thick, c);
+        }
+    }
+    fn blend(&mut self, x: i32, y: i32, c: Rgb, alpha: f64) {
+        if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
+            let i = y as usize * self.w + x as usize;
+            for k in 0..3 {
+                self.px[i][k] = (self.px[i][k] as f64 * (1.0 - alpha)
+                    + c[k] as f64 * alpha) as u8;
+            }
         }
     }
     fn rect(&mut self, x0: usize, y0: usize, x1: usize, y1: usize, c: Rgb) {
@@ -1564,12 +2837,136 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
                     }
                 }
             }
+            // أشكال مكتبة «هندسة» و«إحصاء» و«تحليل» في المستوى
+            Drawn::Shape(shape, color) => {
+                let seg = |cv: &mut Canvas, a: [f64; 2], b: [f64; 2]| {
+                    let (x0, y0) = to_px(a[0], a[1]);
+                    let (x1, y1) = to_px(b[0], b[1]);
+                    cv.line(x0, y0, x1, y1, *color, 2.0);
+                };
+                match shape {
+                    Shape2D::Segment(a, b) => {
+                        seg(cv, *a, *b);
+                        for p in [a, b] {
+                            let (x, y) = to_px(p[0], p[1]);
+                            cv.disc(x, y, 4.0, *color);
+                        }
+                    }
+                    Shape2D::Ray(a, dir) => {
+                        let len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt()
+                            .max(1e-9);
+                        let end = [a[0] + dir[0] / len * range * 1.5,
+                                   a[1] + dir[1] / len * range * 1.5];
+                        seg(cv, *a, end);
+                        let (x, y) = to_px(a[0], a[1]);
+                        cv.disc(x, y, 4.0, *color);
+                    }
+                    Shape2D::Polygon(pts, filled) => {
+                        if *filled && pts.len() >= 3 {
+                            // تعبئة شفافة بفحص نقطة داخل المضلع
+                            let min_x = pts.iter().map(|p| p[0])
+                                .fold(f64::INFINITY, f64::min);
+                            let max_x = pts.iter().map(|p| p[0])
+                                .fold(f64::NEG_INFINITY, f64::max);
+                            let min_y = pts.iter().map(|p| p[1])
+                                .fold(f64::INFINITY, f64::min);
+                            let max_y = pts.iter().map(|p| p[1])
+                                .fold(f64::NEG_INFINITY, f64::max);
+                            let (px0, py1) = to_px(min_x, min_y);
+                            let (px1, py0) = to_px(max_x, max_y);
+                            for py in (py0 as i32).max(0)..=(py1 as i32) {
+                                for px in (px0 as i32).max(0)..=(px1 as i32) {
+                                    let s = (px as f64 - cx) / scale;
+                                    let p = (cy - py as f64) / scale;
+                                    let mut inside = false;
+                                    for i in 0..pts.len() {
+                                        let (x0, y0) = (pts[i][0], pts[i][1]);
+                                        let (x1, y1) = (pts[(i + 1) % pts.len()][0],
+                                                        pts[(i + 1) % pts.len()][1]);
+                                        if (y0 > p) != (y1 > p)
+                                            && s < (x1 - x0) * (p - y0) / (y1 - y0) + x0 {
+                                            inside = !inside;
+                                        }
+                                    }
+                                    if inside { cv.blend(px, py, *color, 0.30); }
+                                }
+                            }
+                        }
+                        for i in 0..pts.len() {
+                            seg(cv, pts[i], pts[(i + 1) % pts.len()]);
+                        }
+                    }
+                    Shape2D::Points(pts) => {
+                        for p in pts {
+                            let (x, y) = to_px(p[0], p[1]);
+                            cv.disc(x, y, 5.0, *color);
+                        }
+                    }
+                    Shape2D::Circle(center, r) => {
+                        let mut prev: Option<(f64, f64)> = None;
+                        for i in 0..=180 {
+                            let th = 2.0 * std::f64::consts::PI * i as f64 / 180.0;
+                            let pt = to_px(center[0] + r * th.cos(),
+                                           center[1] + r * th.sin());
+                            if let Some(q) = prev {
+                                cv.line(q.0, q.1, pt.0, pt.1, *color, 2.0);
+                            }
+                            prev = Some(pt);
+                        }
+                    }
+                    Shape2D::AreaUnder { expr, env, a, b, riemann } => {
+                        // تظليل بين المنحنى ومحور السينات، أو مستطيلات ريمان
+                        let cols = 400usize;
+                        for i in 0..cols {
+                            let x = a + (b - a) * (i as f64 + 0.5) / cols as f64;
+                            let fx = match riemann {
+                                Some(n) => {
+                                    let w = (b - a) / *n as f64;
+                                    let mid = a + ((x - a) / w).floor() * w + w / 2.0;
+                                    eval_at(expr, env, mid, 0.0, 0.0)
+                                }
+                                None => eval_at(expr, env, x, 0.0, 0.0),
+                            };
+                            if fx.is_nan() { continue; }
+                            let (px, py_top) = to_px(x, fx.max(0.0));
+                            let (_, py_bot) = to_px(x, fx.min(0.0));
+                            for py in (py_top as i32)..=(py_bot as i32) {
+                                cv.blend(px as i32, py, *color, 0.40);
+                            }
+                        }
+                        if let Some(n) = riemann {
+                            let w = (b - a) / *n as f64;
+                            for i in 0..*n {
+                                let x0 = a + w * i as f64;
+                                let fx = eval_at(expr, env, x0 + w / 2.0, 0.0, 0.0);
+                                if fx.is_nan() { continue; }
+                                seg(cv, [x0, 0.0], [x0, fx]);
+                                seg(cv, [x0, fx], [x0 + w, fx]);
+                                seg(cv, [x0 + w, fx], [x0 + w, 0.0]);
+                            }
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
 }
 
 // ---------- SDF ثلاثي الأبعاد ----------
+/// مسافة موقعة لمضلع منتظم (قاعدة المنشور/الهرم) — صيغة iq
+fn sd_regular_polygon(p: [f64; 2], r: f64, n: usize) -> f64 {
+    let an = std::f64::consts::PI / n as f64;
+    let acs = [an.cos(), an.sin()];
+    let bn = ((p[0].atan2(p[1]) % (2.0 * an)) + 2.0 * an) % (2.0 * an) - an;
+    let len = (p[0] * p[0] + p[1] * p[1]).sqrt();
+    let mut q = [len * bn.cos(), (len * bn.sin()).abs()];
+    q[0] -= r * acs[0];
+    q[1] -= r * acs[1];
+    q[1] += (-q[1]).clamp(0.0, r * acs[1]);
+    (q[0] * q[0] + q[1] * q[1]).sqrt() * if q[0] < 0.0 { -1.0 } else { 1.0 }
+}
+
 fn sdf_solid(solid: &Solid, p: [f64; 3], base_color: Rgb) -> (f64, Rgb) {
     match solid {
         Solid::Sphere(r) => ((p[0]*p[0] + p[1]*p[1] + p[2]*p[2]).sqrt() - r.val(), base_color),
@@ -1599,6 +2996,50 @@ fn sdf_solid(solid: &Solid, p: [f64; 3], base_color: Rgb) -> (f64, Rgb) {
         Solid::Torus(big_r, small_r) => {
             let qx = (p[0]*p[0] + p[1]*p[1]).sqrt() - big_r.val();
             ((qx*qx + p[2]*p[2]).sqrt() - small_r.val(), base_color)
+        }
+        Solid::Prism(n, r, h) => {
+            let d2 = sd_regular_polygon([p[0], p[1]], r.val(), *n);
+            let dz = p[2].abs() - h.val() / 2.0;
+            (((d2.max(0.0)).powi(2) + dz.max(0.0).powi(2)).sqrt()
+                + d2.max(dz).min(0.0), base_color)
+        }
+        Solid::Pyramid(n, r, h) => {
+            let (r, h) = (r.val(), h.val());
+            let t = ((p[2] + h / 2.0) / h).clamp(0.0, 1.0);
+            let radius_at = (r * (1.0 - t)).max(0.001);
+            let apothem = r * (std::f64::consts::PI / *n as f64).cos();
+            let side = sd_regular_polygon([p[0], p[1]], radius_at, *n)
+                * (h / (h * h + apothem * apothem).sqrt());
+            (side.max(p[2] - h / 2.0).max(-h / 2.0 - p[2]), base_color)
+        }
+        Solid::Arrow(a, b) => {
+            let ba = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let pa = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let t = ((pa[0]*ba[0] + pa[1]*ba[1] + pa[2]*ba[2])
+                / (ba[0]*ba[0] + ba[1]*ba[1] + ba[2]*ba[2]).max(1e-9))
+                .clamp(0.0, 1.0);
+            let radius = if t < 0.75 { 0.07 }
+                else { 0.26 * (1.0 - (t - 0.75) / 0.25) };
+            let d = [pa[0] - ba[0] * t, pa[1] - ba[1] * t, pa[2] - ba[2] * t];
+            ((d[0]*d[0] + d[1]*d[1] + d[2]*d[2]).sqrt() - radius, base_color)
+        }
+        Solid::Transparent(child, alpha) => {
+            let (d, c) = sdf_solid(child, p, base_color);
+            let a = alpha.val().clamp(0.0, 1.0);
+            // تقريب الشفافية بمزج اللون نحو لون سماوي فاتح (لا ترتيب عمق)
+            (d, [0, 1, 2].map(|i| (c[i] as f64 * a
+                + [191.0, 209.0, 235.0][i] * (1.0 - a)) as u8))
+        }
+        Solid::Section(child, axis, at) => {
+            let (d, c) = sdf_solid(child, p, base_color);
+            let cut = p[*axis] - at.val();
+            let col = if cut.abs() < 0.03 && d < 0.0 { [255, 140, 26] } else { c };
+            (d.max(cut), col)
+        }
+        Solid::Reflect(child, axis) => {
+            let mut q = p;
+            q[*axis] = -q[*axis];
+            sdf_solid(child, q, base_color)
         }
         Solid::Translate(child, t) => {
             sdf_solid(child, [p[0] - t[0].val(), p[1] - t[1].val(), p[2] - t[2].val()], base_color)
@@ -1632,6 +3073,39 @@ fn sdf_solid(solid: &Solid, p: [f64; 3], base_color: Rgb) -> (f64, Rgb) {
             }
         }
     }
+}
+
+/// تدرجات مكتبة «ألوان»: ارتفاع/حراري/طبوغرافي (بخطوط كنتور)/بحري
+fn gradient_rgb(f: f64, g: Gradient) -> Rgb {
+    let t = ((f + 2.0) / 4.0).clamp(0.0, 1.0);
+    let stops: &[(f64, [f64; 3])] = match g {
+        Gradient::Height => return height_rgb(f),
+        Gradient::Thermal => &[(0.0, [0.0, 0.0, 0.0]), (0.35, [204.0, 26.0, 0.0]),
+            (0.6, [255.0, 128.0, 0.0]), (0.85, [255.0, 230.0, 26.0]),
+            (1.0, [255.0, 255.0, 255.0])],
+        Gradient::Topographic => &[(0.0, [26.0, 128.0, 51.0]),
+            (0.4, [140.0, 204.0, 77.0]), (0.65, [230.0, 204.0, 128.0]),
+            (0.85, [153.0, 102.0, 51.0]), (1.0, [255.0, 255.0, 255.0])],
+        Gradient::Marine => &[(0.0, [0.0, 26.0, 102.0]),
+            (0.4, [0.0, 102.0, 204.0]), (0.75, [51.0, 204.0, 230.0]),
+            (1.0, [242.0, 255.0, 255.0])],
+    };
+    let mut col = [255u8; 3];
+    for w in stops.windows(2) {
+        if t <= w[1].0 {
+            let k = (t - w[0].0) / (w[1].0 - w[0].0);
+            col = [0, 1, 2].map(|i| (w[0].1[i] + (w[1].1[i] - w[0].1[i]) * k) as u8);
+            break;
+        }
+    }
+    if g == Gradient::Topographic {
+        // خطوط كنتور عند مستويات ارتفاع صحيحة
+        let frac = (f - f.floor()).abs();
+        if frac.min(1.0 - frac) < 0.04 {
+            col = col.map(|c| (c as f64 * 0.55) as u8);
+        }
+    }
+    col
 }
 
 /// تدرج لوني حسب الارتفاع للأسطح بلا لون محدد: أزرق منخفض إلى أحمر مرتفع.
@@ -1668,7 +3142,10 @@ fn scene_sdf(scene: &Scene, p: [f64; 3]) -> (f64, Rgb) {
                         // قصّ السطح عند حدود مربعة نظيفة
                         let edge = (p[0].abs() - 3.2).max(p[1].abs() - 3.2);
                         let d = ((p[2] - f).abs() * 0.65 - 0.035).max(edge);
-                        (d, if *gradient { height_rgb(f) } else { *color })
+                        (d, match gradient {
+                            Some(g) => gradient_rgb(f, *g),
+                            None => *color,
+                        })
                     }
                 }
             }
@@ -1698,6 +3175,49 @@ fn scene_sdf(scene: &Scene, p: [f64; 3]) -> (f64, Rgb) {
                 let d = (r - f).abs().min((r - f2).abs());
                 if d.is_nan() { (f64::INFINITY, *color) }
                 else { ((d * d + p[2] * p[2]).sqrt() - 0.045, *color) }
+            }
+            // أشكال 2D كأنابيب/صفائح على مستوي ع=0 في مشهد ثلاثي
+            Drawn::Shape(shape, color) => {
+                let seg_d = |a: [f64; 2], b: [f64; 2]| {
+                    let ba = [b[0] - a[0], b[1] - a[1]];
+                    let pa = [p[0] - a[0], p[1] - a[1]];
+                    let t = ((pa[0] * ba[0] + pa[1] * ba[1])
+                        / (ba[0] * ba[0] + ba[1] * ba[1]).max(1e-9)).clamp(0.0, 1.0);
+                    ((pa[0] - ba[0] * t).powi(2) + (pa[1] - ba[1] * t).powi(2)).sqrt()
+                };
+                let d2 = match shape {
+                    Shape2D::Segment(a, b) => seg_d(*a, *b),
+                    Shape2D::Ray(a, dir) => {
+                        let len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt().max(1e-9);
+                        seg_d(*a, [a[0] + dir[0] / len * 8.0, a[1] + dir[1] / len * 8.0])
+                    }
+                    Shape2D::Polygon(pts, _) => (0..pts.len())
+                        .map(|i| seg_d(pts[i], pts[(i + 1) % pts.len()]))
+                        .fold(f64::INFINITY, f64::min),
+                    Shape2D::Points(pts) => pts.iter()
+                        .map(|q| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt() - 0.09)
+                        .fold(f64::INFINITY, f64::min),
+                    Shape2D::Circle(c, r) =>
+                        (((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)).sqrt() - r).abs(),
+                    Shape2D::AreaUnder { expr, env, a, b, .. } => {
+                        let f = eval_at(expr, env, p[0], 0.0, 0.0);
+                        if f.is_nan() { f64::INFINITY } else {
+                            let lo = f.min(0.0);
+                            let hi = f.max(0.0);
+                            (lo - p[1]).max(p[1] - hi)
+                                .max(a - p[0]).max(p[0] - b)
+                        }
+                    }
+                };
+                let filled = matches!(shape,
+                    Shape2D::Polygon(_, true) | Shape2D::Points(_)
+                    | Shape2D::AreaUnder { .. });
+                let d = if filled {
+                    d2.max(p[2].abs() - 0.02)
+                } else {
+                    (d2 * d2 + p[2] * p[2]).sqrt() - 0.045
+                };
+                (d, *color)
             }
         };
         if d < best.0 { best = (d, c); }
@@ -1806,12 +3326,16 @@ fn render_3d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
 }
 
 fn render_scene(scene: &Scene) -> Canvas {
-    // لوحة واحدة كاملة بالمنظور الفعّال (تلقائي أو يدوي من الواجهة)
+    // لوحة كاملة بالمنظور الفعّال؛ المنقسم: 2D يمينًا و3D يسارًا (RTL)
     let mut cv = Canvas::new(1280, 760, [16, 20, 34]);
-    if scene_effective_3d(scene) {
-        render_3d(&mut cv, scene, 0, 0, 1280, 760);
-    } else {
-        render_2d(&mut cv, scene, 0, 0, 1280, 760);
+    match scene_effective_view(scene) {
+        ViewKind::ThreeD => render_3d(&mut cv, scene, 0, 0, 1280, 760),
+        ViewKind::TwoD => render_2d(&mut cv, scene, 0, 0, 1280, 760),
+        ViewKind::Split => {
+            render_3d(&mut cv, scene, 0, 0, 640, 760);
+            render_2d(&mut cv, scene, 640, 0, 640, 760);
+            cv.rect(638, 0, 642, 760, [212, 160, 32]);
+        }
     }
     cv
 }
@@ -1893,6 +3417,16 @@ fn expr_shader(e: &Expr, env: &HashMap<String, Value>, lang: ShaderLang,
         },
         Expr::Unary(op, a) => match op.as_str() {
             "-" => format!("(-{})", expr_shader(a, env, lang, sliders)?),
+            "درجه" => if angles_degrees(env) {
+                format!("({})", expr_shader(a, env, lang, sliders)?)
+            } else {
+                format!("({} * 0.017453292519943295)", expr_shader(a, env, lang, sliders)?)
+            },
+            "راديان" => if angles_degrees(env) {
+                format!("({} * 57.29577951308232)", expr_shader(a, env, lang, sliders)?)
+            } else {
+                format!("({})", expr_shader(a, env, lang, sliders)?)
+            },
             "ليس" => format!("(1.0 - step(0.5, {}))", expr_shader(a, env, lang, sliders)?),
             _ => return Err(format!("عامل أحادي لا يُرسم على GPU: {}", op)),
         },
@@ -1918,9 +3452,12 @@ fn expr_shader(e: &Expr, env: &HashMap<String, Value>, lang: ShaderLang,
         Expr::Call(name, args) => {
             let f = match name.as_str() {
                 "جا" | "sin" => "sin", "جتا" | "cos" => "cos", "ظا" | "tan" => "tan",
-                "قوس_جا" => "asin", "قوس_جتا" => "acos", "قوس_ظا" => "atan",
-                "جذر" | "sqrt" => "sqrt", "لو" | "log" => "log",
-                "مطلق" | "abs" => "abs", "اس" | "exp" => "exp",
+                "قا" => "sec", "قتا" => "csc", "ظتا" => "cot",
+                "قوس_جا" | "جا_عكسيه" => "asin", "قوس_جتا" | "جتا_عكسيه" => "acos",
+                "قوس_ظا" | "ظا_عكسيه" => "atan",
+                "جذر" | "sqrt" => "sqrt", "لو" | "log" => "log10",
+                "لو_ه" | "ln" => "log",
+                "مطلق" | "مقياس" | "abs" => "abs", "اس" | "اسي" | "exp" => "exp",
                 _ => return Err(format!(
                     "الدالة «{}» لا تُرسم على GPU بعد (المدمجة فقط)", name)),
             };
@@ -1929,10 +3466,27 @@ fn expr_shader(e: &Expr, env: &HashMap<String, Value>, lang: ShaderLang,
             }
             // حماية مجال التعريف من NaN الذي يفسد الشيدر كله
             let a = expr_shader(&args[0], env, lang, sliders)?;
+            let deg = angles_degrees(env);
             match f {
                 "sqrt" => format!("sqrt(max({}, 0.0))", a),
                 "log" => format!("log(max({}, 1e-12))", a),
-                "asin" | "acos" => format!("{}(clamp({}, -1.0, 1.0))", f, a),
+                "asin" | "acos" => if deg {
+                    format!("({}(clamp({}, -1.0, 1.0)) * 57.29577951308232)", f, a)
+                } else {
+                    format!("{}(clamp({}, -1.0, 1.0))", f, a)
+                },
+                "atan" => if deg {
+                    format!("(atan({}) * 57.29577951308232)", a)
+                } else { format!("atan({})", a) },
+                "sec" | "csc" | "cot" => {
+                    let inner = if deg { format!("{} * 0.017453292519943295", a) } else { a };
+                    let base = match f { "sec" => "cos", "csc" => "sin", _ => "tan" };
+                    format!("(1.0 / {}({}))", base, inner)
+                },
+                "log10" => format!("(log(max({}, 1e-12)) / 2.302585092994046)", a),
+                "sin" | "cos" | "tan" => if deg {
+                    format!("{}({} * 0.017453292519943295)", f, a)
+                } else { format!("{}({})", f, a) },
                 _ => format!("{}({})", f, a),
             }
         }
@@ -1984,6 +3538,69 @@ impl ShaderGen {
                  return {ret};",
                 qq = v2(&format!("length(p.xy) - {}, p.z", big.shader(lang, sliders)?)),
                 ret = v4(&format!("length(q) - {}, {}", small.shader(lang, sliders)?, col))),
+            Solid::Prism(n, r, h) => format!(
+                "{df} d2 = sdPoly(p.xy, {rs}, {nf}); \
+                 {df} dz = abs(p.z) - {hs}/2.0; \
+                 return {ret};",
+                rs = r.shader(lang, sliders)?, hs = h.shader(lang, sliders)?,
+                nf = glsl_num(*n as f64),
+                ret = v4(&format!(
+                    "length({mx}) + min(max(d2, dz), 0.0), {col}",
+                    mx = v2("max(d2, 0.0), max(dz, 0.0)")))),
+            Solid::Pyramid(n, r, h) => {
+                let (rs, hs) = (r.shader(lang, sliders)?, h.shader(lang, sliders)?);
+                let apothem = format!("({rs} * {})",
+                    glsl_num((std::f64::consts::PI / *n as f64).cos()));
+                format!(
+                "{df} t = clamp((p.z + {hs}/2.0) / {hs}, 0.0, 1.0); \
+                 {df} side = sdPoly(p.xy, max({rs} * (1.0 - t), 0.001), {nf}) \
+                     * ({hs} / sqrt({hs}*{hs} + {apothem}*{apothem})); \
+                 {df} d = max(side, max(p.z - {hs}/2.0, -{hs}/2.0 - p.z)); \
+                 return {ret};",
+                nf = glsl_num(*n as f64),
+                ret = v4(&format!("d, {}", col)))
+            }
+            Solid::Arrow(a, b) => {
+                let (va, vb) = (v3(&format!("{},{},{}",
+                        glsl_num(a[0]), glsl_num(a[1]), glsl_num(a[2]))),
+                    v3(&format!("{},{},{}",
+                        glsl_num(b[0]), glsl_num(b[1]), glsl_num(b[2]))));
+                let (d3m, dfm) = (lang.decl("vec3", false), lang.decl("float", false));
+                format!(
+                "{d3m} ba = {vb} - {va}; {d3m} pa = p - {va}; \
+                 {dfm} t = clamp(dot(pa, ba) / max(dot(ba, ba), 0.000000001), 0.0, 1.0); \
+                 {dfm} rad = {pick}; \
+                 return {ret};",
+                pick = lang.pick("t < 0.75", "0.07",
+                    "0.26 * (1.0 - (t - 0.75) / 0.25)"),
+                ret = v4(&format!("length(pa - ba * t) - rad, {}", col)))
+            }
+            Solid::Transparent(child, alpha) => {
+                let c = self.solid(child, base, sliders)?;
+                let a = alpha.shader(lang, sliders)?;
+                format!("{d4} r = {}(p); return {};",
+                    c, v4(&format!("r.x, mix({}, r.yzw, clamp({}, 0.0, 1.0))",
+                        v3("0.75, 0.82, 0.92"), a)))
+            }
+            Solid::Section(child, axis, at) => {
+                let c = self.solid(child, base, sliders)?;
+                let coord = ["p.x", "p.y", "p.z"][*axis];
+                let ats = at.shader(lang, sliders)?;
+                format!("{d4} r = {}(p); {df} cut = {} - {}; return {};",
+                    c, coord, ats,
+                    v4(&format!("max(r.x, cut), {}",
+                        lang.pick("abs(cut) < 0.03 && r.x < 0.0",
+                            &v3("1.0, 0.55, 0.10"), "r.yzw"))))
+            }
+            Solid::Reflect(child, axis) => {
+                let c = self.solid(child, base, sliders)?;
+                let q = match axis {
+                    0 => "-p.x, p.y, p.z",
+                    1 => "p.x, -p.y, p.z",
+                    _ => "p.x, p.y, -p.z",
+                };
+                format!("return {}({});", c, v3(q))
+            }
             Solid::Translate(child, t) => {
                 let c = self.solid(child, base, sliders)?;
                 format!("return {}(p - {});", c,
@@ -2035,12 +3652,12 @@ impl ShaderGen {
 /// يختار منظور 2D المسطّح (تحريك/تقريب) أو 3D المداري، والواجهة تحدده
 /// تلقائيًا من scene_view أو يدويًا من زر [تلقائي|2D|3D].
 fn scene_shader(scene: &Scene, lang: ShaderLang) -> Result<String, String> {
-    scene_shader_view(scene, lang, scene_is_3d(scene))
+    scene_shader_view(scene, lang, scene_view_kind(scene))
 }
 
 /// شيدر لمنظور واحد فعّال: الدالة غير المستعملة تُستبدل بجسم فارغ، فلا يدفع
 /// جهاز ضعيف (أو SwiftShader) كلفة Raymarching في منظور 2D ولا العكس.
-fn scene_shader_view(scene: &Scene, lang: ShaderLang, view3d: bool)
+fn scene_shader_view(scene: &Scene, lang: ShaderLang, view: ViewKind)
     -> Result<String, String> {
     let mut gen = ShaderGen { funcs: Vec::new(), next: 0, lang };
     let (v3, v4) = (|a: &str| lang.vec(3, a), |a: &str| lang.vec(4, a));
@@ -2056,10 +3673,10 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view3d: bool)
             }
             Drawn::Surface { expr, env, color, gradient } => {
                 let e = expr_shader(expr, env, lang, &scene.sliders)?;
-                let col = if *gradient {
-                    "heightColor(f)".to_string()
-                } else {
-                    shader_color(*color, lang)
+                let col = match gradient {
+                    Some(Gradient::Height) => "heightColor(f)".to_string(),
+                    Some(g) => format!("heightColorMode(f, {})", glsl_num(g.mode())),
+                    None => shader_color(*color, lang),
                 };
                 sdf_terms.push(format!(
                     "{{ {df} f = {e}; {df} edge = max(abs(P.x) - 3.2, abs(P.y) - 3.2); \
@@ -2074,8 +3691,13 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view3d: bool)
                     "{{ {df} f = {e}; best = nearer(best, {ret}); }}",
                     ret = v4(&format!("abs(f) * 0.15 - 0.02, {}", shader_color(*color, lang)))));
             }
-            Drawn::Curve2D { .. } | Drawn::Implicit2D { .. } | Drawn::Polar { .. } => {
-                // جسم دالة المنحنى f(q): صفرها هو المنحنى نفسه
+            Drawn::Curve2D { .. } | Drawn::Implicit2D { .. } | Drawn::Polar { .. }
+            | Drawn::Shape(..) => {
+                // جسم دالة المنحنى f(q): صفرها هو المنحنى نفسه،
+                // وللأشكال المملوءة سالبها داخل الشكل
+                let filled = matches!(drawn, Drawn::Shape(
+                    Shape2D::Polygon(_, true) | Shape2D::Points(_)
+                    | Shape2D::AreaUnder { .. }, _));
                 let (body, color) = match drawn {
                     Drawn::Curve2D { expr, env, color } => (format!(
                         "{d3} P = {p}; return q.y - ({e});",
@@ -2098,6 +3720,89 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view3d: bool)
                             p1 = v3("th, 0.0, 0.0"), p2 = v3("th + 6.28318530718, 0.0, 0.0"),
                             pick = lang.pick("abs(f1) < abs(f2)", "f1", "f2")), *color)
                     }
+                    Drawn::Shape(shape, color) => {
+                        let v2 = |a: &str| lang.vec(2, a);
+                        let pt = |p: &[f64; 2]| v2(&format!("{}, {}",
+                            glsl_num(p[0]), glsl_num(p[1])));
+                        let seg = |a: &[f64; 2], b: &[f64; 2]| format!(
+                            "segDist(q, {}, {})", pt(a), pt(b));
+                        let body = match shape {
+                            Shape2D::Segment(a, b) =>
+                                format!("return {};", seg(a, b)),
+                            Shape2D::Ray(a, dir) => {
+                                let len = (dir[0] * dir[0] + dir[1] * dir[1])
+                                    .sqrt().max(1e-9);
+                                let end = [a[0] + dir[0] / len * 10.0,
+                                           a[1] + dir[1] / len * 10.0];
+                                format!("return {};", seg(a, &end))
+                            }
+                            Shape2D::Polygon(pts, filled) => {
+                                let dists: Vec<String> = (0..pts.len())
+                                    .map(|i| seg(&pts[i], &pts[(i + 1) % pts.len()]))
+                                    .collect();
+                                let d = dists.iter().skip(1).fold(
+                                    dists[0].clone(),
+                                    |acc, x| format!("min({}, {})", acc, x));
+                                if *filled {
+                                    // إشارة الداخل بعدّ تقاطعات شعاع أفقي
+                                    let (dfm, d2m) = (lang.decl("float", true),
+                                                      lang.decl("vec2", false));
+                                    let mut code = format!(
+                                        "{dfm} sd = {d}; {dfm} sgn = 1.0; ");
+                                    for i in 0..pts.len() {
+                                        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                                        code += &format!(
+                                            "{{ {d2m} A = {}; {d2m} B = {}; \
+                                             if ((A.y > q.y) != (B.y > q.y) && \
+                                             q.x < (B.x - A.x) * (q.y - A.y) / (B.y - A.y) + A.x) \
+                                             {{ sgn = -sgn; }} }} ",
+                                            pt(&a), pt(&b));
+                                    }
+                                    code + "return sd * sgn;"
+                                } else {
+                                    format!("return {};", d)
+                                }
+                            }
+                            Shape2D::Points(pts) => {
+                                let dists: Vec<String> = pts.iter()
+                                    .map(|p| format!("length(q - {}) - 0.09", pt(p)))
+                                    .collect();
+                                let d = dists.iter().skip(1).fold(
+                                    dists[0].clone(),
+                                    |acc, x| format!("min({}, {})", acc, x));
+                                format!("return {};", d)
+                            }
+                            Shape2D::Circle(c, r) => format!(
+                                "return abs(length(q - {}) - {});",
+                                pt(c), glsl_num(*r)),
+                            Shape2D::AreaUnder { expr, env, a, b, riemann } => {
+                                let e = expr_shader(expr, env, lang, &scene.sliders)?;
+                                let (d3m, dfm) = (lang.decl("vec3", true),
+                                                  lang.decl("float", false));
+                                let fx = match riemann {
+                                    Some(n) => {
+                                        let w = (b - a) / *n as f64;
+                                        format!(
+                                            "{dfm} rw = {}; \
+                                             {dfm} xi = {} + clamp(floor((q.x - {}) / rw), 0.0, {}) * rw + rw * 0.5; \
+                                             {d3m} P = {}; {dfm} fx = {e}; ",
+                                            glsl_num(w), glsl_num(*a), glsl_num(*a),
+                                            glsl_num((*n - 1) as f64),
+                                            v3("xi, 0.0, 0.0"))
+                                    }
+                                    None => format!(
+                                        "{d3m} P = {}; {dfm} fx = {e}; ",
+                                        v3("q.x, 0.0, 0.0")),
+                                };
+                                format!(
+                                    "{fx}{dfm} lo = min(0.0, fx); {dfm} hi = max(0.0, fx); \
+                                     return max(max(lo - q.y, q.y - hi), \
+                                                max({} - q.x, q.x - {}));",
+                                    glsl_num(*a), glsl_num(*b))
+                            }
+                        };
+                        (body, *color)
+                    }
                     _ => unreachable!(),
                 };
                 let c = shader_color(color, lang);
@@ -2110,31 +3815,64 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view3d: bool)
                 });
                 match lang {
                     ShaderLang::Glsl => {
-                        curve_lines.push(format!(
-                            "{{ float f = {name}(q); col = blendCurve(col, f, {c}); }}"));
-                        sdf_terms.push(format!(
+                        if filled {
+                            curve_lines.push(format!(
+                                "{{ float f = {name}(q); \
+                                 float a = 1.0 - smoothstep(-fwidth(f), fwidth(f), f); \
+                                 col = mix(col, {c}, a * 0.45); \
+                                 col = blendCurve(col, f, {c}); }}"));
+                        } else {
+                            curve_lines.push(format!(
+                                "{{ float f = {name}(q); col = blendCurve(col, f, {c}); }}"));
+                        }
+                        sdf_terms.push(if filled {
+                            format!(
+                            "{{ vec2 q2 = P.xy; float f = {name}(q2); \
+                             float d = max(f, abs(P.z) - 0.02); \
+                             best = nearer(best, vec4(d, {c})); }}")
+                        } else {
+                            format!(
                             "{{ vec2 q2 = P.xy; float f = {name}(q2); \
                              float e = 0.01; \
                              vec2 g = vec2({name}(q2 + vec2(e, 0.0)) - f, \
                                             {name}(q2 + vec2(0.0, e)) - f) / e; \
                              float d2 = abs(f) / max(length(g), 0.001); \
                              float d = sqrt(d2 * d2 + P.z * P.z) - 0.045; \
-                             best = nearer(best, vec4(d, {c})); }}"));
+                             best = nearer(best, vec4(d, {c})); }}")
+                        });
                     }
                     ShaderLang::Wgsl => {
-                        curve_lines.push(format!(
-                            "{{ let f = {name}(q); \
-                             let g = vec2<f32>({name}(q + vec2<f32>(dq, 0.0)) - f, \
-                                                {name}(q + vec2<f32>(0.0, dq)) - f); \
-                             col = blendCurve(col, f, length(g), {c}); }}"));
-                        sdf_terms.push(format!(
+                        if filled {
+                            curve_lines.push(format!(
+                                "{{ let f = {name}(q); \
+                                 let g = vec2<f32>({name}(q + vec2<f32>(dq, 0.0)) - f, \
+                                                    {name}(q + vec2<f32>(0.0, dq)) - f); \
+                                 let fw = length(g); \
+                                 let a = 1.0 - smoothstep(-fw, fw, f); \
+                                 col = mix(col, {c}, a * 0.45); \
+                                 col = blendCurve(col, f, fw, {c}); }}"));
+                        } else {
+                            curve_lines.push(format!(
+                                "{{ let f = {name}(q); \
+                                 let g = vec2<f32>({name}(q + vec2<f32>(dq, 0.0)) - f, \
+                                                    {name}(q + vec2<f32>(0.0, dq)) - f); \
+                                 col = blendCurve(col, f, length(g), {c}); }}"));
+                        }
+                        sdf_terms.push(if filled {
+                            format!(
+                            "{{ let q2 = P.xy; let f = {name}(q2); \
+                             let d = max(f, abs(P.z) - 0.02); \
+                             best = nearer(best, vec4<f32>(d, {c})); }}")
+                        } else {
+                            format!(
                             "{{ let q2 = P.xy; let f = {name}(q2); \
                              let e = 0.01; \
                              let g = vec2<f32>({name}(q2 + vec2<f32>(e, 0.0)) - f, \
                                                 {name}(q2 + vec2<f32>(0.0, e)) - f) / e; \
                              let d2 = abs(f) / max(length(g), 0.001); \
                              let d = sqrt(d2 * d2 + P.z * P.z) - 0.045; \
-                             best = nearer(best, vec4<f32>(d, {c})); }}"));
+                             best = nearer(best, vec4<f32>(d, {c})); }}")
+                        });
                     }
                 }
             }
@@ -2197,6 +3935,43 @@ vec3 heightColor(float f) {{
     c = mix(c, vec3(0.10, 0.80, 0.30), smoothstep(0.35, 0.60, t));
     c = mix(c, vec3(1.00, 0.85, 0.10), smoothstep(0.60, 0.85, t));
     c = mix(c, vec3(0.90, 0.15, 0.10), smoothstep(0.85, 1.0, t));
+    return c;
+}}
+
+float segDist(vec2 q, vec2 a, vec2 b) {{
+    vec2 ba = b - a;
+    float t = clamp(dot(q - a, ba) / max(dot(ba, ba), 1e-9), 0.0, 1.0);
+    return length(q - a - ba * t);
+}}
+float sdPoly(vec2 p, float r, float n) {{
+    float an = 3.14159265359 / n;
+    vec2 acs = vec2(cos(an), sin(an));
+    float bn = mod(atan(p.x, p.y), 2.0 * an) - an;
+    vec2 q = length(p) * vec2(cos(bn), abs(sin(bn)));
+    q -= r * acs;
+    q.y += clamp(-q.y, 0.0, r * acs.y);
+    return length(q) * sign(q.x);
+}}
+vec3 heightColorMode(float f, float mode) {{
+    float t = clamp((f + 2.0) / 4.0, 0.0, 1.0);
+    vec3 c;
+    if (mode < 1.5) {{           // حراري
+        c = mix(vec3(0.0), vec3(0.80, 0.10, 0.0), smoothstep(0.0, 0.35, t));
+        c = mix(c, vec3(1.0, 0.50, 0.0), smoothstep(0.35, 0.60, t));
+        c = mix(c, vec3(1.0, 0.90, 0.10), smoothstep(0.60, 0.85, t));
+        c = mix(c, vec3(1.0), smoothstep(0.85, 1.0, t));
+    }} else if (mode < 2.5) {{    // طبوغرافي بخطوط كنتور
+        c = mix(vec3(0.10, 0.50, 0.20), vec3(0.55, 0.80, 0.30), smoothstep(0.0, 0.40, t));
+        c = mix(c, vec3(0.90, 0.80, 0.50), smoothstep(0.40, 0.65, t));
+        c = mix(c, vec3(0.60, 0.40, 0.20), smoothstep(0.65, 0.85, t));
+        c = mix(c, vec3(1.0), smoothstep(0.85, 1.0, t));
+        float fr = abs(fract(f) - 0.5);
+        c *= 0.55 + 0.45 * smoothstep(0.0, 0.06, fr);
+    }} else {{                    // بحري
+        c = mix(vec3(0.0, 0.10, 0.40), vec3(0.0, 0.40, 0.80), smoothstep(0.0, 0.40, t));
+        c = mix(c, vec3(0.20, 0.80, 0.90), smoothstep(0.40, 0.75, t));
+        c = mix(c, vec3(0.95, 1.0, 1.0), smoothstep(0.75, 1.0, t));
+    }}
     return c;
 }}
 {funcs}
@@ -2279,9 +4054,18 @@ vec3 render3D(vec2 frag, vec2 panelSize) {{
     return col;
 }}
 void main() {{
-    // لوحة واحدة كاملة: uView=0 منظور 2D مسطّح، 1 منظور 3D مداري
-    vec3 col = uView < 0.5 ? render2D(gl_FragCoord.xy, uRes)
-                           : render3D(gl_FragCoord.xy, uRes);
+    // uView: 0 منظور 2D، 1 منظور 3D، 2 منقسم (2D يمينًا و3D يسارًا)
+    vec3 col;
+    if (uView > 1.5) {{
+        vec2 half_ = vec2(uRes.x * 0.5, uRes.y);
+        if (abs(gl_FragCoord.x - half_.x) < 1.5) col = vec3(0.83, 0.63, 0.13);
+        else if (gl_FragCoord.x > half_.x)
+            col = render2D(gl_FragCoord.xy - vec2(half_.x, 0.0), half_);
+        else col = render3D(gl_FragCoord.xy, half_);
+    }} else {{
+        col = uView < 0.5 ? render2D(gl_FragCoord.xy, uRes)
+                          : render3D(gl_FragCoord.xy, uRes);
+    }}
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }}
 "#),
@@ -2316,6 +4100,43 @@ fn heightColor(f: f32) -> vec3<f32> {{
     c = mix(c, vec3<f32>(0.10, 0.80, 0.30), smoothstep(0.35, 0.60, t));
     c = mix(c, vec3<f32>(1.00, 0.85, 0.10), smoothstep(0.60, 0.85, t));
     c = mix(c, vec3<f32>(0.90, 0.15, 0.10), smoothstep(0.85, 1.0, t));
+    return c;
+}}
+
+fn segDist(q: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {{
+    let ba = b - a;
+    let t = clamp(dot(q - a, ba) / max(dot(ba, ba), 1e-9), 0.0, 1.0);
+    return length(q - a - ba * t);
+}}
+fn sdPoly(p: vec2<f32>, r: f32, n: f32) -> f32 {{
+    let an = 3.14159265359 / n;
+    let acs = vec2<f32>(cos(an), sin(an));
+    let bn = ((atan2(p.x, p.y) % (2.0 * an)) + 2.0 * an) % (2.0 * an) - an;
+    var q = length(p) * vec2<f32>(cos(bn), abs(sin(bn)));
+    q -= r * acs;
+    q.y += clamp(-q.y, 0.0, r * acs.y);
+    return length(q) * sign(q.x);
+}}
+fn heightColorMode(f: f32, mode: f32) -> vec3<f32> {{
+    let t = clamp((f + 2.0) / 4.0, 0.0, 1.0);
+    var c: vec3<f32>;
+    if (mode < 1.5) {{
+        c = mix(vec3<f32>(0.0), vec3<f32>(0.80, 0.10, 0.0), smoothstep(0.0, 0.35, t));
+        c = mix(c, vec3<f32>(1.0, 0.50, 0.0), smoothstep(0.35, 0.60, t));
+        c = mix(c, vec3<f32>(1.0, 0.90, 0.10), smoothstep(0.60, 0.85, t));
+        c = mix(c, vec3<f32>(1.0), smoothstep(0.85, 1.0, t));
+    }} else if (mode < 2.5) {{
+        c = mix(vec3<f32>(0.10, 0.50, 0.20), vec3<f32>(0.55, 0.80, 0.30), smoothstep(0.0, 0.40, t));
+        c = mix(c, vec3<f32>(0.90, 0.80, 0.50), smoothstep(0.40, 0.65, t));
+        c = mix(c, vec3<f32>(0.60, 0.40, 0.20), smoothstep(0.65, 0.85, t));
+        c = mix(c, vec3<f32>(1.0), smoothstep(0.85, 1.0, t));
+        let fr = abs(fract(f) - 0.5);
+        c *= 0.55 + 0.45 * smoothstep(0.0, 0.06, fr);
+    }} else {{
+        c = mix(vec3<f32>(0.0, 0.10, 0.40), vec3<f32>(0.0, 0.40, 0.80), smoothstep(0.0, 0.40, t));
+        c = mix(c, vec3<f32>(0.20, 0.80, 0.90), smoothstep(0.40, 0.75, t));
+        c = mix(c, vec3<f32>(0.95, 1.0, 1.0), smoothstep(0.75, 1.0, t));
+    }}
     return c;
 }}
 {funcs}
@@ -2403,26 +4224,32 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {{
     // حتى يطابق مشهد WebGL2 تمامًا (المحاور والكاميرا والتدرج).
     let frag = vec2<f32>(pos.x, u.res.y - pos.y);
     var col: vec3<f32>;
-    if (u.view > 0.5) {{ col = render3D(frag, u.res); }}
+    if (u.view > 1.5) {{
+        let half_ = vec2<f32>(u.res.x * 0.5, u.res.y);
+        if (abs(frag.x - half_.x) < 1.5) {{ col = vec3<f32>(0.83, 0.63, 0.13); }}
+        else if (frag.x > half_.x) {{ col = render2D(frag - vec2<f32>(half_.x, 0.0), half_); }}
+        else {{ col = render3D(frag, half_); }}
+    }} else if (u.view > 0.5) {{ col = render3D(frag, u.res); }}
     else {{ col = render2D(frag, u.res); }}
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }}
 "#),
     };
-    Ok(if view3d {
-        match lang {
+    // المنقسم يحتاج الدالتين؛ المنظور الواحد يفرّغ الأخرى توفيرًا للكلفة
+    Ok(match view {
+        ViewKind::Split => shader,
+        ViewKind::ThreeD => match lang {
             ShaderLang::Glsl => stub_render_fn(shader, "vec3 render2D", "vec3 render3D",
                 "vec3 render2D(vec2 frag, vec2 panelSize) { return vec3(0.0); }"),
             ShaderLang::Wgsl => stub_render_fn(shader, "fn render2D", "fn render3D",
                 "fn render2D(frag: vec2<f32>, panelSize: vec2<f32>) -> vec3<f32> { return vec3<f32>(0.0); }"),
-        }
-    } else {
-        match lang {
+        },
+        ViewKind::TwoD => match lang {
             ShaderLang::Glsl => stub_render_fn(shader, "vec3 render3D", "void main",
                 "vec3 render3D(vec2 frag, vec2 panelSize) { return vec3(0.0); }"),
             ShaderLang::Wgsl => stub_render_fn(shader, "fn render3D", "@fragment",
                 "fn render3D(frag: vec2<f32>, panelSize: vec2<f32>) -> vec3<f32> { return vec3<f32>(0.0); }"),
-        }
+        },
     })
 }
 
@@ -2524,8 +4351,12 @@ fn run_source_params(src: &str, overrides: &HashMap<String, f64>) -> Result<Inte
         interp.scene.show_axes = *a > 0.5;
     }
     if let Some(v) = overrides.get("@view") {
-        // 0 = 2D يدوي، 1 = 3D يدوي، سالب = تلقائي
-        if *v >= 0.0 { interp.scene.view_override = Some(*v > 0.5); }
+        // 0 = 2D يدوي، 1 = 3D يدوي، 2 = منقسم يدوي، سالب = تلقائي
+        if *v >= 0.0 {
+            interp.scene.view_override = Some(match *v as i32 {
+                0 => ViewKind::TwoD, 2 => ViewKind::Split, _ => ViewKind::ThreeD,
+            });
+        }
     }
     interp.run(&stmts)?;
     Ok(interp)
@@ -2566,7 +4397,7 @@ fn main() {
             for line in &interp.output {
                 println!("{}", line);
             }
-            println!("رُسم {} عنصرًا", interp.scene.drawn.len());
+            println!("{}", localize_digits(&drawn_count_text(interp.scene.drawn.len()), interp.digits_eastern));
             if let Some(out) = args.get(2) {
                 let cv = render_scene(&interp.scene);
                 match write_png(&cv, out) {
@@ -2763,32 +4594,309 @@ mod tests {
             assert!(scene_info_json(&it).contains("\"view\":\"2d\""));
         }
         for src in ["ارسم كرة(٢)\n", "ارسم ع = جا(س) × جتا(ص)\n",
-                    "ارسم س² + ص² + ع² = ٢٥\n",
-                    "ارسم ص = س²\nارسم مكعب(٣)\n"] {
+                    "ارسم س² + ص² + ع² = ٢٥\n"] {
             let it = eval_src(src);
             assert_eq!(scene_view(&it.scene), "3d", "{}", src);
             assert!(scene_info_json(&it).contains("\"view\":\"3d\""));
         }
+        // اجتماع منحنى ومجسّم => منقسم 2D+3D
+        let it = eval_src("ارسم ص = س²\nارسم مكعب(٣)\n");
+        assert_eq!(scene_view(&it.scene), "split");
+        assert!(scene_info_json(&it).contains("\"view\":\"split\""));
         // الشيدران فيهما مفتاح المنظور والتحريك/التقريب، بلا لوحتين منقسمتين
         let it = eval_src("ارسم ص = س²\nارسم كرة(٢)\n");
         let gl = scene_glsl(&it.scene).unwrap();
         assert!(gl.contains("uniform float uView;") && gl.contains("uniform vec2 uPan;"));
-        assert!(gl.contains("uScale") && !gl.contains("uSplit"));
+        assert!(gl.contains("uScale") && gl.contains("uView > 1.5"));
         assert!(gl.contains("float curve0(vec2 q)"));   // منحنى كأنبوب في 3D
         let wg = scene_wgsl(&it.scene).unwrap();
         assert!(wg.contains("view: f32") && wg.contains("pan: vec2<f32>"));
         assert!(wg.contains("fn curve0(q: vec2<f32>) -> f32"));
-        assert!(!wg.contains("split"));
+        assert!(wg.contains("u.view > 1.5"));
         // شيدر المنظور الواحد: جسم العرض الآخر فارغ فلا كلفة Raymarching في 2D
-        let gl2d = scene_shader_view(&it.scene, ShaderLang::Glsl, false).unwrap();
+        let gl2d = scene_shader_view(&it.scene, ShaderLang::Glsl, ViewKind::TwoD).unwrap();
         assert!(gl2d.contains("vec3 render3D(vec2 frag, vec2 panelSize) { return vec3(0.0); }"));
         assert!(!gl2d.contains("for (int i = 0; i < 160; i++)"));
-        let wg3d = scene_shader_view(&it.scene, ShaderLang::Wgsl, true).unwrap();
+        let wg3d = scene_shader_view(&it.scene, ShaderLang::Wgsl, ViewKind::ThreeD).unwrap();
+        // المنقسم يحتاج الدالتين معًا بلا تفريغ
+        let glsp = scene_shader_view(&it.scene, ShaderLang::Glsl, ViewKind::Split).unwrap();
+        assert!(glsp.contains("for (int i = 0; i < 160; i++)"));
+        assert!(glsp.contains("blendCurve(col, f,"));
+        let wgsp = scene_shader_view(&it.scene, ShaderLang::Wgsl, ViewKind::Split).unwrap();
+        assert!(wgsp.contains("u.view > 1.5") && wgsp.contains("fn render2D")
+            && wgsp.contains("fn render3D"));
         assert!(wg3d.contains("fn render2D(frag: vec2<f32>, panelSize: vec2<f32>) -> vec3<f32> { return vec3<f32>(0.0); }"));
         // تجاوز يدوي للقطة PNG عبر @view
         let mut ov = HashMap::new(); ov.insert("@view".to_string(), 0.0);
         let it2 = run_source_params("ارسم كرة(٢)\n", &ov).unwrap();
-        assert!(!scene_effective_3d(&it2.scene));
+        assert_eq!(scene_effective_view(&it2.scene), ViewKind::TwoD);
+        let mut ov2 = HashMap::new(); ov2.insert("@view".to_string(), 2.0);
+        let it3 = run_source_params("ارسم كرة(٢)\n", &ov2).unwrap();
+        assert_eq!(scene_effective_view(&it3.scene), ViewKind::Split);
+    }
+
+    #[test]
+    fn scene_ir_flattens_loops_conditions_and_user_math() {
+        // حلقات وشروط ودالة رياضية معرّفة: IR مسطّح يُترجم لشيدر بلا PNG
+        let it = eval_src(
+            "د(س) = س² - ٣س\nارسم ص = د(س) بلون أزرق\nلكل ن في ١..٤:\n    إذا ن > ١:\n        ارسم كرة(٠٫٥) عند (ن، ٠، ٠)\n");
+        assert_eq!(it.scene.drawn.len(), 4); // منحنى + ٣ كرات
+        assert_eq!(scene_view(&it.scene), "split");
+        for sh in [scene_glsl(&it.scene).unwrap(), scene_wgsl(&it.scene).unwrap()] {
+            assert!(sh.contains("tpow(P.x, 2.0)"), "{}", sh); // د(س) مضمّنة
+            assert_eq!(sh.matches("length(p) - 0.5").count(), 3);
+            assert!(!sh.contains("د("));
+        }
+    }
+
+    #[test]
+    fn watchdog_stops_infinite_loop_with_line() {
+        let err = run_source("س = ٠\nطالما صح:\n    س += ١\n").err().unwrap();
+        assert!(err.contains("الحد الآمن"), "{}", err);
+        assert!(err.contains("السطر ٢") || err.contains("السطر ٣"), "{}", err);
+        // فترة ضخمة لا تُبنى في الذاكرة
+        let err = run_source("لكل ن في ١..١٠٠٠٠٠٠٠٠:\n    اطبع ن\n").err().unwrap();
+        assert!(err.contains("السطر ١"), "{}", err);
+        // استدعاء ذاتي بلا نهاية
+        let err = run_source("دالة ف(س):\n    ارجع ف(س)\nاطبع ف(١)\n").err().unwrap();
+        assert!(err.contains("استدعاء"), "{}", err);
+        // حلقة عادية طويلة نسبيًا تعمل
+        let it = eval_src("م = ٠\nلكل ن في ١..١٠٠٠:\n    م += ن\nاطبع م\n");
+        assert_eq!(it.output, vec!["500500"]);
+    }
+
+    #[test]
+    fn arabic_normalization_variants() {
+        // كره/اسطوانه/اذا/او/مستوي بصورها المقبولة
+        let it = eval_src(
+            "ارسم كره(٢)\nارسم اسطوانه(١، ٣)\nإذا صح او خطأ:\n    اطبع ١\n");
+        assert_eq!(it.scene.drawn.len(), 2);
+        assert_eq!(it.output, vec!["1"]);
+        assert_eq!(normalize("مستوى"), normalize("مستوي"));
+        assert_eq!(normalize("أسطوانة"), normalize("اسطوانه"));
+        // اقتراح تصحيح
+        let err = run_source("ارسم كررة(٢)\n").err().unwrap();
+        assert!(err.contains("هل تقصد"), "{}", err);
+    }
+
+    #[test]
+    fn angle_units_degrees_and_radians() {
+        // وحدة صريحة في الوضع الافتراضي (راديان)
+        let it = eval_src("اطبع جا(٣٠ درجة)\nاطبع جا(٣٠ درجات)\n");
+        assert_eq!(it.output, vec!["0.5", "0.5"]);
+        // إعداد عام بالدرجات يناسب طلاب المدارس
+        let it = eval_src("الزوايا بالدرجات\nاطبع جا(٣٠)\nاطبع قوس_جا(٠٫٥)\nاطبع جا((ط ÷ ٦) راديان)\n");
+        assert_eq!(it.output, vec!["0.5", "30", "0.5"]);
+        // الشيدر يحترم الوضع
+        let it = eval_src("الزوايا بالدرجات\nارسم ص = جا(س)\n");
+        assert!(scene_glsl(&it.scene).unwrap().contains("0.017453292519943295"));
+        assert!(scene_wgsl(&it.scene).unwrap().contains("0.017453292519943295"));
+        let it = eval_src("ارسم ص = جا(س درجة)\n");
+        assert!(scene_glsl(&it.scene).unwrap().contains("0.017453292519943295"));
+    }
+
+    #[test]
+    fn arabic_count_grammar_and_digits() {
+        assert_eq!(drawn_count_text(1), "رُسم عنصر واحد");
+        assert_eq!(drawn_count_text(2), "رُسم عنصران");
+        assert_eq!(drawn_count_text(5), "رُسم 5 عناصر");
+        assert_eq!(drawn_count_text(11), "رُسم 11 عنصرًا");
+        assert_eq!(drawn_count_text(100), "رُسم 100 عنصر");
+        let it = eval_src("الأرقام مشرقية\nاطبع ١٢٣٫٥\n");
+        assert_eq!(it.output, vec!["١٢٣٫٥"]);
+        let it = eval_src("الأرقام مشرقية\nالأرقام غربية\nاطبع ١٢٣\n");
+        assert_eq!(it.output, vec!["123"]);
+    }
+
+    #[test]
+    fn egyptian_curriculum_terminology() {
+        // مصطلحات منهج الرياضيات المصري بالضبط
+        let it = eval_src(
+            "الزوايا بالدرجات\nاطبع قا(٦٠)\nاطبع قتا(٣٠)\nاطبع ظتا(٤٥)\nاطبع لو(١٠٠)\nاطبع مقياس(-٣)\n");
+        assert_eq!(it.output, vec!["2", "2", "1", "2", "3"]);
+        let it = eval_src("ارسم حلقة(١٫٥، ٠٫٥).انسحب(١، ٠، ٠)\nارسم مكعب(٢).أدر(ع، ٣٠ درجة)\n");
+        assert_eq!(it.scene.drawn.len(), 2);
+        let it = eval_src("ارسم ص = قا(س) + لو(س)\n");
+        let gl = scene_glsl(&it.scene).unwrap();
+        assert!(gl.contains("1.0 / cos(P.x)"), "{}", gl);
+        assert!(gl.contains("2.302585092994046"), "{}", gl);
+    }
+
+
+    // ---------- المرحلة الثانية: المكتبات ----------
+    #[test]
+    fn geometry_measures_and_shapes() {
+        let it = eval_src(
+            "اطبع مساحة(مثلث((٠، ٠)، (٤، ٠)، (٠، ٣)))\n\
+             اطبع محيط(مستطيل(٤، ٣))\n\
+             اطبع مساحة(دائرة(١))\n\
+             اطبع مسافة((٠، ٠)، (٣، ٤))\n\
+             اطبع حجم(كرة(٣))\n\
+             اطبع مساحة_سطحية(أسطوانة(٢، ٥))\n\
+             اطبع حجم(منشور(٤، ٢))\n\
+             اطبع حجم(هرم(٣، ٢))\n");
+        assert_eq!(it.output[0], "6");
+        assert_eq!(it.output[1], "14");
+        assert_eq!(it.output[2], "3.1416");
+        assert_eq!(it.output[3], "5");
+        assert_eq!(it.output[4], "113.0973");
+        assert_eq!(it.output[5], "87.9646");
+        // منشور ثلاثي ضلع قاعدته ٤: مساحة القاعدة ٤√٣ والارتفاع ٢
+        assert_eq!(it.output[6], "13.8564");
+        // هرم ثلاثي: ثلث مساحة القاعدة × الارتفاع
+        assert_eq!(it.output[7], "2.5981");
+        let it = eval_src(
+            "ارسم قطعة_مستقيمة((٠، ٠)، (٣، ٢)) بلون أحمر\n\
+             ارسم شعاع((٠، ٠)، (١، ١))\n\
+             ارسم مثلث((-٢، -١)، (٢، -١)، (٠، ٢)) بلون أخضر\n\
+             ارسم مضلع_منتظم(٦، ٢) بلون أزرق\n\
+             ارسم دائرة((١، ١)، ٢)\n\
+             ارسم منشور(٦، ٢، ٣).لوّن(سماوي)\n\
+             ارسم هرم(٤، ٢، ٣).لوّن(ذهبي)\n\
+             ارسم سهم((٠، ٠، ٠)، (٢، ٢، ٢)) بلون أحمر\n\
+             ارسم كرة(١٫٥).شفافية(٠٫٤)\n\
+             ارسم مخروط(٢، ٣).مقطع(ع، ٠)\n\
+             ارسم مكعب(٢).انعكس(س)\n");
+        assert_eq!(it.scene.drawn.len(), 11);
+        for lang in [ShaderLang::Glsl, ShaderLang::Wgsl] {
+            let sh = scene_shader(&it.scene, lang).unwrap();
+            assert!(sh.contains("sdPoly"), "{}", sh);
+            assert!(sh.contains("segDist"), "{}", sh);
+        }
+        // قياس بطرق على الشكل والمجسم
+        let it = eval_src("اطبع مثلث((٠، ٠)، (٤، ٠)، (٠، ٣)).مساحة()\nاطبع كرة(٣).حجم()\n");
+        assert_eq!(it.output, vec!["6", "113.0973"]);
+    }
+
+    #[test]
+    fn calculus_tangent_and_area() {
+        let it = eval_src(
+            "د(س) = س²\n\
+             اطبع ميل_المماس(د، عند: ٢)\n\
+             اطبع مشتقة(د، عند: ٣)\n\
+             اطبع مساحة_تحت_المنحنى(د، من: ٠، إلى: ٣)\n\
+             اطبع تكامل_محدد(د، من: ٠، إلى: ١)\n\
+             هـ(س) = (س² - ١) ÷ (س - ١)\n\
+             اطبع نهاية(هـ، عند: ١)\n");
+        assert_eq!(it.output, vec!["4", "6", "9", "0.3333", "2"]);
+        let it = eval_src(
+            "د(س) = س²\n\
+             ارسم ص = س² بلون أزرق\n\
+             ارسم مماس(د، عند: ١) بلون أحمر\n\
+             ارسم مساحة_تحت_المنحنى(د، من: ٠، إلى: ٢).مستطيلات(٨) بلون برتقالي\n");
+        assert_eq!(it.scene.drawn.len(), 3);
+        for lang in [ShaderLang::Glsl, ShaderLang::Wgsl] {
+            let sh = scene_shader(&it.scene, lang).unwrap();
+            assert!(sh.contains("rw"), "مستطيلات ريمان في الشيدر: {}", sh);
+        }
+    }
+
+    #[test]
+    fn algebra_vectors_matrices_complex() {
+        let it = eval_src(
+            "الزوايا بالدرجات\nاطبع ضرب_قياسي((١، ٢)، (٣، ٤))\n\
+             اطبع الضرب_الاتجاهي((١، ٠، ٠)، (٠، ١، ٠))\n\
+             اطبع زاوية_بين((١، ٠)، (٠، ١))\n\
+             اطبع محدد([[١، ٢]، [٣، ٤]])\n\
+             اطبع معكوس([[١، ٢]، [٣، ٤]])\n\
+             اطبع منقولة([[١، ٢]، [٣، ٤]])\n\
+             اطبع [[١، ٢]، [٣، ٤]] × (١، ١)\n\
+             ع١ = ٣ + ٤ت\n\
+             اطبع ع١\nاطبع مقياس(ع١)\nاطبع مرافق(ع١)\n\
+             اطبع جزء_حقيقي(ع١)\nاطبع جزء_تخيلي(ع١)\n\
+             اطبع (١ + ٢ت) × (٣ + ٤ت)\n\
+             اطبع صورة_مثلثية(١ + ١ت)\n");
+        assert_eq!(it.output[0], "11");
+        assert_eq!(it.output[1], "(0، 0، 1)");
+        assert_eq!(it.output[2], "90");
+        assert_eq!(it.output[3], "-2");
+        assert_eq!(it.output[4], "[[-2، 1]، [1.5، -0.5]]");
+        assert_eq!(it.output[5], "[[1، 3]، [2، 4]]");
+        assert_eq!(it.output[6], "(3، 7)");
+        assert_eq!(it.output[7], "3 + 4ت");
+        assert_eq!(it.output[8], "5");
+        assert_eq!(it.output[9], "3 - 4ت");
+        assert_eq!(it.output[10], "3");
+        assert_eq!(it.output[11], "4");
+        assert_eq!(it.output[12], "-5 + 10ت");
+        assert!(it.output[13].contains("جتا 45"), "{}", it.output[13]);
+        // رسم العدد المركب على مستوى أرجاند
+        let it = eval_src("ارسم ٣ + ٤ت بلون أحمر\n");
+        assert_eq!(it.scene.drawn.len(), 2);
+    }
+
+    #[test]
+    fn statistics_library() {
+        let it = eval_src(
+            "درجات = [٢، ٤، ٤، ٤، ٥، ٥، ٧، ٩]\n\
+             اطبع الوسط_الحسابي(درجات)\n\
+             اطبع وسيط([٣، ١، ٢])\n\
+             اطبع منوال([١، ٢، ٢، ٣])\n\
+             اطبع تباين(درجات)\n\
+             اطبع انحراف_معياري(درجات)\n\
+             اطبع مدى(درجات)\n\
+             اطبع معامل_الارتباط([١، ٢، ٣]، [٢، ٤، ٦])\n");
+        assert_eq!(it.output, vec!["5", "2", "2", "4", "2", "7", "1"]);
+        let it = eval_src(
+            "ارسم شكل_انتشاري([١، ٢، ٣]، [١، ٤، ٩]) بلون أخضر\n\
+             ارسم خط_الانحدار([١، ٢، ٣]، [٢، ٤، ٦]) بلون بنفسجي\n");
+        assert_eq!(it.scene.drawn.len(), 2);
+    }
+
+    #[test]
+    fn scientific_color_gradients() {
+        for (name, mode) in [("حراري", "1.0"), ("طبوغرافي", "2.0"), ("بحري", "3.0")] {
+            let it = eval_src(&format!("ارسم ع = جا(س) × جتا(ص) بلون {}\n", name));
+            assert!(matches!(it.scene.drawn[0],
+                Drawn::Surface { gradient: Some(_), .. }));
+            for lang in [ShaderLang::Glsl, ShaderLang::Wgsl] {
+                let sh = scene_shader(&it.scene, lang).unwrap();
+                assert!(sh.contains(&format!("heightColorMode(f, {})", mode)),
+                    "{}", sh);
+            }
+        }
+        // بلا لون: تدرج الارتفاع الافتراضي كما كان
+        let it = eval_src("ارسم ع = س² - ص²\n");
+        let gl = scene_glsl(&it.scene).unwrap();
+        assert!(gl.contains("heightColor(f)"), "{}", gl);
+        // طريقة لوّن على معادلة مخزنة
+        let it = eval_src("سطح = معادلة ع = جا(س) × جتا(ص)\nارسم سطح.لوّن(حراري)\n");
+        assert!(matches!(it.scene.drawn[0],
+            Drawn::Surface { gradient: Some(Gradient::Thermal), .. }));
+    }
+
+    #[test]
+    fn egyptian_terms_phase2() {
+        // قائمة مصطلحات المنهج المصري: جبر وهندسة وتفاضل وإحصاء
+        let it = eval_src(
+            "اطبع عاملي(٥)\n\
+             اطبع حل_معادلة_تربيعية(١، -٥، ٦)\n\
+             اطبع القانون_العام(١، ٠، ١)\n\
+             اطبع مميز(١، -٥، ٦)\n\
+             اطبع حد_متتالية_حسابية(٢، ٣، ٤)\n\
+             اطبع مجموع_متتالية_حسابية(٢، ٣، ١٠)\n\
+             اطبع حد_متتالية_هندسية(٣، ٢، ٤)\n\
+             اطبع مجموع_متتالية_هندسية(١، ٢، ٥)\n\
+             اطبع مساحة(مستطيل(٤، ٣))\n\
+             اطبع مساحة(متوازي_أضلاع(٥، ٢))\n\
+             اطبع مساحة(معين(٦، ٤))\n\
+             اطبع مساحة(شبه_منحرف(٦، ٤، ٢))\n\
+             اطبع حجم(متوازي_مستطيلات(٢، ٣، ٤))\n\
+             اطبع المساحة_السطحية(مكعب(٢))\n");
+        assert_eq!(it.output[0], "120");
+        assert_eq!(it.output[1], "(3، 2)");
+        assert!(it.output[2].contains('ت'), "{}", it.output[2]);
+        assert_eq!(it.output[3], "1");
+        assert_eq!(it.output[4], "11");
+        assert_eq!(it.output[5], "155");
+        assert_eq!(it.output[6], "24");
+        assert_eq!(it.output[7], "31");
+        assert_eq!(it.output[8], "12");
+        assert_eq!(it.output[9], "10");
+        assert_eq!(it.output[10], "12");
+        assert_eq!(it.output[11], "10");
+        assert_eq!(it.output[12], "24");
+        assert_eq!(it.output[13], "24");
     }
 
     #[test]

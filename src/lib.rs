@@ -1,3 +1,6 @@
+// main.rs يُضمَّن كاملًا: دوال التنفيذي غير مستعملة في المكتبة والعكس
+#![allow(dead_code)]
+
 // تبيان — نواة اللغة كمكتبة: نفس الكود يبني تنفيذي لينكس/ويندوز،
 // وWebAssembly للمتصفح (مدارس بلا تثبيت)، وقاعدة للموبايل لاحقًا.
 //
@@ -59,7 +62,7 @@ pub unsafe extern "C" fn tibyan_run(ptr: *const u8, len: usize) -> *mut u8 {
         Ok(interp) => {
             let mut out = interp.output.join("\n");
             if !out.is_empty() { out.push('\n'); }
-            out.push_str(&format!("رُسم {} عنصرًا", interp.scene.drawn.len()));
+            out.push_str(&localize_digits(&drawn_count_text(interp.scene.drawn.len()), interp.digits_eastern));
             result_buffer(0, out.as_bytes())
         }
         Err(e) => result_buffer(1, e.as_bytes()),
@@ -156,7 +159,7 @@ pub unsafe extern "C" fn tibyan_run_params(
         Ok(interp) => {
             let mut out = interp.output.join("\n");
             if !out.is_empty() { out.push('\n'); }
-            out.push_str(&format!("رُسم {} عنصرًا", interp.scene.drawn.len()));
+            out.push_str(&localize_digits(&drawn_count_text(interp.scene.drawn.len()), interp.digits_eastern));
             result_buffer(0, out.as_bytes())
         }
         Err(e) => result_buffer(1, e.as_bytes()),
@@ -179,30 +182,32 @@ pub unsafe extern "C" fn tibyan_render_png_params(
 }
 
 /// # Safety
-/// ptr/len مصدر .tbn UTF-8؛ view: 0 منظور 2D، غيره 3D.
+/// ptr/len مصدر .tbn UTF-8؛ view: 0 منظور 2D، 1 منظور 3D، 2 منقسم.
 #[no_mangle]
 pub unsafe extern "C" fn tibyan_glsl_view(ptr: *const u8, len: usize, view: u32) -> *mut u8 {
     let src = match read_utf8(ptr, len) {
         Some(s) => s,
         None => return result_buffer(1, "المصدر ليس UTF-8 سليمًا".as_bytes()),
     };
+    let kind = match view { 0 => ViewKind::TwoD, 2 => ViewKind::Split, _ => ViewKind::ThreeD };
     match run_source(&src).and_then(|interp|
-        scene_shader_view(&interp.scene, ShaderLang::Glsl, view != 0)) {
+        scene_shader_view(&interp.scene, ShaderLang::Glsl, kind)) {
         Ok(shader) => result_buffer(0, shader.as_bytes()),
         Err(e) => result_buffer(1, e.as_bytes()),
     }
 }
 
 /// # Safety
-/// ptr/len مصدر .tbn UTF-8؛ view: 0 منظور 2D، غيره 3D.
+/// ptr/len مصدر .tbn UTF-8؛ view: 0 منظور 2D، 1 منظور 3D، 2 منقسم.
 #[no_mangle]
 pub unsafe extern "C" fn tibyan_wgsl_view(ptr: *const u8, len: usize, view: u32) -> *mut u8 {
     let src = match read_utf8(ptr, len) {
         Some(s) => s,
         None => return result_buffer(1, "المصدر ليس UTF-8 سليمًا".as_bytes()),
     };
+    let kind = match view { 0 => ViewKind::TwoD, 2 => ViewKind::Split, _ => ViewKind::ThreeD };
     match run_source(&src).and_then(|interp|
-        scene_shader_view(&interp.scene, ShaderLang::Wgsl, view != 0)) {
+        scene_shader_view(&interp.scene, ShaderLang::Wgsl, kind)) {
         Ok(shader) => result_buffer(0, shader.as_bytes()),
         Err(e) => result_buffer(1, e.as_bytes()),
     }
