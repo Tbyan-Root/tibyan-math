@@ -255,6 +255,8 @@ enum Stmt {
     Return(Expr),
     Print(Expr),
     Draw(DrawItem),
+    /// منزلق أ في [-٥، ٥] = ١ خطوة ٠٫١ — متغير تفاعلي تولّد الويب شريط تمرير له
+    Slider { name: String, min: Expr, max: Expr, step: Option<Expr>, init: Option<Expr> },
     ExprStmt(Expr),
 }
 
@@ -424,6 +426,31 @@ impl Parser {
             self.bump();
             return Ok(Stmt::Draw(self.parse_draw()?));
         }
+        // منزلق أ في [-٥، ٥] = ١ خطوة ٠٫١
+        if self.is_kw("منزلق") {
+            self.bump();
+            let name = match self.bump() {
+                Tok::Ident(n) => n,
+                _ => return Err(format!("خطأ في السطر {}: توقّعت اسم متغير بعد «منزلق»", self.line())),
+            };
+            if !self.is_kw("في") {
+                return Err(format!("خطأ في السطر {}: توقّعت «في» بعد اسم المنزلق", self.line()));
+            }
+            self.bump();
+            self.expect_sym("[")?;
+            let min = self.parse_expr()?;
+            if !(self.eat_sym("،") || self.eat_sym(",")) {
+                return Err(format!("خطأ في السطر {}: توقّعت «،» بين حدّي المنزلق", self.line()));
+            }
+            let max = self.parse_expr()?;
+            self.expect_sym("]")?;
+            let init = if self.eat_sym("=") { Some(self.parse_expr()?) } else { None };
+            let step = if self.is_kw("خطوة") {
+                self.bump();
+                Some(self.parse_expr()?)
+            } else { None };
+            return Ok(Stmt::Slider { name, min, max, step, init });
+        }
         // إسناد / دالة رياضية / تعبير
         if let Tok::Ident(name) = self.peek().clone() {
             if matches!(self.peek2(), Tok::Sym(s) if s == "=" || s == "+=" || s == "-=" || s == "*=") {
@@ -576,7 +603,7 @@ impl Parser {
             Tok::Ident(n) => !["و", "او", "في", "عند", "بلون", "طرح", "اتحاد",
                                "تقاطع", "درجة", "اذا", "والا", "لكل", "طالما",
                                "يساوي", "معادلة", "ارسم", "اطبع", "ارجع", "دالة",
-                               "حيث"].contains(&n.as_str()),
+                               "حيث", "منزلق", "خطوة"].contains(&n.as_str()),
             _ => false,
         }
     }
@@ -722,16 +749,55 @@ impl Parser {
 
 type Rgb = [u8; 3];
 
+/// عدد قد يكون ثابتًا أو تعبيرًا حيًّا يعتمد على «زمن» أو منزلق:
+/// كرة(٢ + جا(زمن)) و.دوّر(ع، زمن × ٣٠) يتحركان في الشيدر دون إعادة ترجمة،
+/// وفي PNG يُقيَّمان عند زمن اللقطة وقيم المنزلقات الحالية.
+#[derive(Clone, Debug)]
+enum Dyn {
+    Const(f64),
+    Expr(Expr, HashMap<String, Value>),
+}
+impl Dyn {
+    fn val(&self) -> f64 {
+        match self {
+            Dyn::Const(n) => *n,
+            Dyn::Expr(e, env) => match eval_expr_xyz(e, env, None, None) {
+                Ok(Value::Num(n)) if n.is_finite() => n,
+                _ => 0.0,
+            },
+        }
+    }
+    fn uses_var(&self, name: &str) -> bool {
+        match self {
+            Dyn::Const(_) => false,
+            Dyn::Expr(e, _) => {
+                let mut used = HashSet::new();
+                vars_used(e, &mut used);
+                used.contains(name)
+            }
+        }
+    }
+}
+
+impl Dyn {
+    fn shader(&self, lang: ShaderLang, sliders: &[SliderDef]) -> Result<String, String> {
+        match self {
+            Dyn::Const(n) => Ok(glsl_num(*n)),
+            Dyn::Expr(e, env) => Ok(format!("({})", expr_shader(e, env, lang, sliders)?)),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Solid {
-    Sphere(f64),
-    Cube(f64, f64, f64),
-    Cylinder(f64, f64),
-    Cone(f64, f64),
-    Torus(f64, f64),
-    Translate(Box<Solid>, [f64; 3]),
-    Rotate(Box<Solid>, usize, f64), // محور 0=س 1=ص 2=ع، زاوية بالراديان
-    Scale(Box<Solid>, f64),
+    Sphere(Dyn),
+    Cube(Dyn, Dyn, Dyn),
+    Cylinder(Dyn, Dyn),
+    Cone(Dyn, Dyn),
+    Torus(Dyn, Dyn),
+    Translate(Box<Solid>, [Dyn; 3]),
+    Rotate(Box<Solid>, usize, Dyn), // محور 0=س 1=ص 2=ع، زاوية بالراديان
+    Scale(Box<Solid>, Dyn),
     Colored(Box<Solid>, Rgb),
     Boolean(String, Box<Solid>, Box<Solid>),
 }
@@ -811,14 +877,84 @@ enum Drawn {
     Curve2D { expr: Expr, env: HashMap<String, Value>, color: Rgb },          // ص = f(س)
     Implicit2D { expr: Expr, env: HashMap<String, Value>, color: Rgb },       // f(س,ص)=0
     Polar { expr: Expr, env: HashMap<String, Value>, color: Rgb },            // ر = f(θ)
-    Surface { expr: Expr, env: HashMap<String, Value>, color: Rgb },          // ع = f(س,ص)
+    Surface { expr: Expr, env: HashMap<String, Value>, color: Rgb, gradient: bool }, // ع = f(س,ص)
     Implicit3D { expr: Expr, env: HashMap<String, Value>, color: Rgb },       // f(س,ص,ع)=0
     Solid(Solid, Rgb),
 }
 
-#[derive(Default)]
+/// تعريف منزلق تفاعلي: تولّد واجهة الويب شريط تمرير له وتُمرّر قيمته Uniform.
+#[derive(Clone, Debug)]
+struct SliderDef {
+    name: String,
+    min: f64,
+    max: f64,
+    step: f64,
+    value: f64,
+}
+
 struct Scene {
     drawn: Vec<Drawn>,
+    sliders: Vec<SliderDef>,
+    show_axes: bool,
+    /// منظور يدوي من الواجهة للقطة PNG: None تلقائي، Some(false)=2D، Some(true)=3D
+    view_override: Option<bool>,
+}
+impl Default for Scene {
+    fn default() -> Self {
+        Scene { drawn: Vec::new(), sliders: Vec::new(), show_axes: true,
+                view_override: None }
+    }
+}
+
+/// المنظور التلقائي: أي مجسّم/سطح/ضمنية ثلاثية => 3D، وغير ذلك
+/// (منحنيات صريحة/ضمنية/قطبية فقط، أو مشهد فارغ) => 2D مسطّح.
+fn scene_is_3d(scene: &Scene) -> bool {
+    scene.drawn.iter().any(|d| matches!(d,
+        Drawn::Solid(..) | Drawn::Surface { .. } | Drawn::Implicit3D { .. }))
+}
+fn scene_view(scene: &Scene) -> &'static str {
+    if scene_is_3d(scene) { "3d" } else { "2d" }
+}
+fn scene_effective_3d(scene: &Scene) -> bool {
+    scene.view_override.unwrap_or_else(|| scene_is_3d(scene))
+}
+
+/// هل يستخدم المشهد متغير «زمن» في أي معادلة أو مجسّم؟
+fn scene_uses_time(scene: &Scene) -> bool {
+    fn expr_uses(e: &Expr) -> bool {
+        let mut used = HashSet::new();
+        vars_used(e, &mut used);
+        used.contains("زمن")
+    }
+    fn solid_uses(s: &Solid) -> bool {
+        match s {
+            Solid::Sphere(r) => r.uses_var("زمن"),
+            Solid::Cube(x, y, z) => x.uses_var("زمن") || y.uses_var("زمن") || z.uses_var("زمن"),
+            Solid::Cylinder(a, b) | Solid::Cone(a, b) | Solid::Torus(a, b) =>
+                a.uses_var("زمن") || b.uses_var("زمن"),
+            Solid::Translate(c, t) => solid_uses(c) || t.iter().any(|d| d.uses_var("زمن")),
+            Solid::Rotate(c, _, a) => solid_uses(c) || a.uses_var("زمن"),
+            Solid::Scale(c, f) => solid_uses(c) || f.uses_var("زمن"),
+            Solid::Colored(c, _) => solid_uses(c),
+            Solid::Boolean(_, a, b) => solid_uses(a) || solid_uses(b),
+        }
+    }
+    scene.drawn.iter().any(|d| match d {
+        Drawn::Curve2D { expr, .. } | Drawn::Implicit2D { expr, .. }
+        | Drawn::Polar { expr, .. } | Drawn::Surface { expr, .. }
+        | Drawn::Implicit3D { expr, .. } => expr_uses(expr),
+        Drawn::Solid(s, _) => solid_uses(s),
+    })
+}
+
+/// معلومات المشهد للواجهة (JSON): المنزلقات وهل يستخدم «زمن».
+fn scene_info_json(interp: &Interp) -> String {
+    let sliders: Vec<String> = interp.scene.sliders.iter().map(|s| format!(
+        "{{\"name\":\"{}\",\"min\":{},\"max\":{},\"step\":{},\"value\":{}}}",
+        s.name, s.min, s.max, s.step, s.value)).collect();
+    format!("{{\"sliders\":[{}],\"usesTime\":{},\"drawn\":{},\"view\":\"{}\"}}",
+        sliders.join(","), scene_uses_time(&interp.scene),
+        interp.scene.drawn.len(), scene_view(&interp.scene))
 }
 
 // ============================== المفسر ==============================
@@ -834,19 +970,24 @@ struct Interp {
     math_funcs: HashMap<String, (Vec<String>, Expr)>,
     scene: Scene,
     output: Vec<String>,
+    /// قيم خارجية من الواجهة (منزلقات/زمن اللقطة) تتغلب على القيم الابتدائية
+    overrides: HashMap<String, f64>,
 }
 
 impl Interp {
     fn new() -> Self {
         let mut vars = HashMap::new();
         vars.insert("ط".to_string(), Value::Num(std::f64::consts::PI));
+        // «زمن»: ثوانٍ منذ بدء التشغيل؛ في الشيدر uTime/u.time، وفي PNG زمن اللقطة
+        vars.insert("زمن".to_string(), Value::Num(0.0));
         vars.insert("هـ".to_string(), Value::Num(std::f64::consts::E));
         for name in ["احمر","ازرق","اخضر","ذهبي","فضي","ابيض","اسود","اصفر",
                      "برتقالي","بنفسجي","سماوي","وردي","رملي"] {
             vars.insert(name.to_string(), Value::Color(named_color(name).unwrap()));
         }
         Interp { vars, funcs: HashMap::new(), math_funcs: HashMap::new(),
-                 scene: Scene::default(), output: Vec::new() }
+                 scene: Scene::default(), output: Vec::new(),
+                 overrides: HashMap::new() }
     }
 
     fn run(&mut self, stmts: &[Stmt]) -> Result<(), String> {
@@ -924,6 +1065,36 @@ impl Interp {
                 let v = self.eval(e)?;
                 self.output.push(v.display());
             }
+            Stmt::Slider { name, min, max, step, init } => {
+                let (min, max) = (self.eval(min)?.as_num()?, self.eval(max)?.as_num()?);
+                if !(min < max) {
+                    return Err(format!(
+                        "المنزلق «{}»: الحد الأدنى يجب أن يكون أصغر من الأقصى", name));
+                }
+                let step = match step {
+                    Some(e) => self.eval(e)?.as_num()?,
+                    None => (max - min) / 100.0,
+                };
+                if step <= 0.0 {
+                    return Err(format!("المنزلق «{}»: الخطوة يجب أن تكون موجبة", name));
+                }
+                let init = match init {
+                    Some(e) => self.eval(e)?.as_num()?,
+                    None => (min + max) / 2.0,
+                };
+                let value = self.overrides.get(name).copied().unwrap_or(init)
+                    .clamp(min, max);
+                if let Some(old) = self.scene.sliders.iter_mut().find(|s| &s.name == name) {
+                    *old = SliderDef { name: name.clone(), min, max, step, value };
+                } else {
+                    if self.scene.sliders.len() >= 8 {
+                        return Err("الحد الأقصى ٨ منزلقات في المشهد الواحد".into());
+                    }
+                    self.scene.sliders.push(SliderDef {
+                        name: name.clone(), min, max, step, value });
+                }
+                self.vars.insert(name.clone(), Value::Num(value));
+            }
             Stmt::Draw(item) => self.exec_draw(item)?,
             Stmt::ExprStmt(e) => { self.eval(e)?; }
         }
@@ -941,7 +1112,7 @@ impl Interp {
     }
 
     fn push_equation(&mut self, lhs: &Expr, rhs: &Expr,
-                     env: HashMap<String, Value>, color: Rgb) {
+                     env: HashMap<String, Value>, color: Rgb, gradient: bool) {
         let mut used = HashSet::new();
         vars_used(lhs, &mut used);
         vars_used(rhs, &mut used);
@@ -951,7 +1122,7 @@ impl Interp {
                 Drawn::Curve2D { expr: rhs.clone(), env, color }
             }
             Expr::Var(n) if n == "ع" => {
-                Drawn::Surface { expr: rhs.clone(), env, color }
+                Drawn::Surface { expr: rhs.clone(), env, color, gradient }
             }
             Expr::Var(n) if n == "ر" => {
                 Drawn::Polar { expr: rhs.clone(), env, color }
@@ -965,11 +1136,14 @@ impl Interp {
     fn exec_draw(&mut self, item: &DrawItem) -> Result<(), String> {
         match item {
             DrawItem::Equation { lhs, rhs, color } => {
+                // سطح بلا لون محدد: تدرج لوني حسب الارتفاع
+                let gradient = color.is_none();
                 let color = self.color_of(color, [38, 110, 220])?;
                 let env = self.vars.clone();
-                self.push_equation(lhs, rhs, env, color);
+                self.push_equation(lhs, rhs, env, color, gradient);
             }
             DrawItem::Value { expr, color, at } => {
+                let color_expr_none = color.is_none();
                 let color = self.color_of(color, [212, 160, 32])?;
                 let v = self.eval(expr)?;
                 match v {
@@ -977,15 +1151,23 @@ impl Interp {
                         let mut solid = *s;
                         if let Some(at_expr) = at {
                             if let Value::Vector(p) = self.eval(at_expr)? {
-                                let mut t = [0.0; 3];
-                                for (i, x) in p.iter().take(3).enumerate() { t[i] = *x; }
+                                let mut t = [Dyn::Const(0.0), Dyn::Const(0.0), Dyn::Const(0.0)];
+                                if let Expr::Vector(items) = at_expr {
+                                    for (i, item) in items.iter().take(3).enumerate() {
+                                        t[i] = dyn_of(item, &self.vars);
+                                    }
+                                } else {
+                                    for (i, x) in p.iter().take(3).enumerate() {
+                                        t[i] = Dyn::Const(*x);
+                                    }
+                                }
                                 solid = Solid::Translate(Box::new(solid), t);
                             }
                         }
                         self.scene.drawn.push(Drawn::Solid(solid, color));
                     }
                     Value::Equation(lhs, rhs, env) => {
-                        self.push_equation(&lhs, &rhs, env, color);
+                        self.push_equation(&lhs, &rhs, env, color, color_expr_none);
                     }
                     other => self.output.push(other.display()),
                 }
@@ -1022,6 +1204,15 @@ impl Interp {
             }));
         }
         Ok(None)
+    }
+}
+
+/// تحويل تعبير معامل مجسّم إلى Dyn: الرقم الصريح ثابت، وغيره تعبير حي
+/// ببيئته وقت الإنشاء (فيتحرك مع «زمن» والمنزلقات في الشيدر).
+fn dyn_of(e: &Expr, vars: &HashMap<String, Value>) -> Dyn {
+    match e {
+        Expr::Num(n) => Dyn::Const(*n),
+        _ => Dyn::Expr(e.clone(), vars.clone()),
     }
 }
 
@@ -1138,26 +1329,32 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                 "كرة" => {
                     need(1)?;
                     if nums[0] <= 0.0 { return Err("الكرة تحتاج نصف قطر موجبًا".into()); }
-                    Ok(Value::Solid(Box::new(Solid::Sphere(nums[0]))))
+                    Ok(Value::Solid(Box::new(Solid::Sphere(dyn_of(&args[0], vars)))))
                 }
                 "مكعب" => {
                     need(1)?;
-                    let (x, y, z) = if nums.len() >= 3 {
-                        (nums[0], nums[1], nums[2])
-                    } else { (nums[0], nums[0], nums[0]) };
+                    let (x, y, z) = if args.len() >= 3 {
+                        (dyn_of(&args[0], vars), dyn_of(&args[1], vars), dyn_of(&args[2], vars))
+                    } else {
+                        let d = dyn_of(&args[0], vars);
+                        (d.clone(), d.clone(), d)
+                    };
                     Ok(Value::Solid(Box::new(Solid::Cube(x, y, z))))
                 }
                 "اسطوانة" => {
                     need(2)?;
-                    Ok(Value::Solid(Box::new(Solid::Cylinder(nums[0], nums[1]))))
+                    Ok(Value::Solid(Box::new(Solid::Cylinder(
+                        dyn_of(&args[0], vars), dyn_of(&args[1], vars)))))
                 }
                 "مخروط" => {
                     need(2)?;
-                    Ok(Value::Solid(Box::new(Solid::Cone(nums[0], nums[1]))))
+                    Ok(Value::Solid(Box::new(Solid::Cone(
+                        dyn_of(&args[0], vars), dyn_of(&args[1], vars)))))
                 }
                 "طورس" => {
                     need(2)?;
-                    Ok(Value::Solid(Box::new(Solid::Torus(nums[0], nums[1]))))
+                    Ok(Value::Solid(Box::new(Solid::Torus(
+                        dyn_of(&args[0], vars), dyn_of(&args[1], vars)))))
                 }
                 _ => {
                     if let Some(it) = interp.as_deref_mut() {
@@ -1177,9 +1374,10 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
             };
             match name.as_str() {
                 "حرك" => {
-                    let mut t = [0.0; 3];
+                    let mut t = [Dyn::Const(0.0), Dyn::Const(0.0), Dyn::Const(0.0)];
                     for (i, a) in args.iter().take(3).enumerate() {
-                        t[i] = eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?.as_num()?;
+                        eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?.as_num()?;
+                        t[i] = dyn_of(a, vars);
                     }
                     Ok(Value::Solid(Box::new(Solid::Translate(Box::new(solid), t))))
                 }
@@ -1192,14 +1390,20 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                         _ => return Err("«دوّر» تحتاج محورًا: س أو ص أو ع".into()),
                     };
                     let angle = match args.get(1) {
-                        Some(a) => eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?.as_num()?,
+                        Some(a) => {
+                            eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?.as_num()?;
+                            dyn_of(a, vars)
+                        }
                         None => return Err("«دوّر» تحتاج زاوية".into()),
                     };
                     Ok(Value::Solid(Box::new(Solid::Rotate(Box::new(solid), axis, angle))))
                 }
                 "كبر" => {
                     let f = match args.first() {
-                        Some(a) => eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?.as_num()?,
+                        Some(a) => {
+                            eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?.as_num()?;
+                            dyn_of(a, vars)
+                        }
                         None => return Err("«كبّر» تحتاج معاملًا".into()),
                     };
                     Ok(Value::Solid(Box::new(Solid::Scale(Box::new(solid), f))))
@@ -1368,22 +1572,23 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
 // ---------- SDF ثلاثي الأبعاد ----------
 fn sdf_solid(solid: &Solid, p: [f64; 3], base_color: Rgb) -> (f64, Rgb) {
     match solid {
-        Solid::Sphere(r) => ((p[0]*p[0] + p[1]*p[1] + p[2]*p[2]).sqrt() - r, base_color),
+        Solid::Sphere(r) => ((p[0]*p[0] + p[1]*p[1] + p[2]*p[2]).sqrt() - r.val(), base_color),
         Solid::Cube(x, y, z) => {
-            let d = [p[0].abs() - x / 2.0, p[1].abs() - y / 2.0, p[2].abs() - z / 2.0];
+            let d = [p[0].abs() - x.val() / 2.0, p[1].abs() - y.val() / 2.0, p[2].abs() - z.val() / 2.0];
             let outside = (d[0].max(0.0).powi(2) + d[1].max(0.0).powi(2)
                 + d[2].max(0.0).powi(2)).sqrt();
             (outside + d[0].max(d[1]).max(d[2]).min(0.0), base_color)
         }
         Solid::Cylinder(r, h) => {
-            let dx = (p[0]*p[0] + p[1]*p[1]).sqrt() - r;
-            let dz = p[2].abs() - h / 2.0;
+            let dx = (p[0]*p[0] + p[1]*p[1]).sqrt() - r.val();
+            let dz = p[2].abs() - h.val() / 2.0;
             let d = [dx, dz];
             ((d[0].max(0.0).powi(2) + d[1].max(0.0).powi(2)).sqrt()
                 + d[0].max(d[1]).min(0.0), base_color)
         }
         Solid::Cone(r, h) => {
             // مخروط قمته لأعلى على محور ع
+            let (r, h) = (r.val(), h.val());
             let q = (p[0]*p[0] + p[1]*p[1]).sqrt();
             let t = ((p[2] + h / 2.0) / h).clamp(0.0, 1.0);
             let radius_at = r * (1.0 - t);
@@ -1392,13 +1597,14 @@ fn sdf_solid(solid: &Solid, p: [f64; 3], base_color: Rgb) -> (f64, Rgb) {
             (side.max(cap.min(side + 1.0)).max(p[2] - h / 2.0).max(-h / 2.0 - p[2]), base_color)
         }
         Solid::Torus(big_r, small_r) => {
-            let qx = (p[0]*p[0] + p[1]*p[1]).sqrt() - big_r;
-            ((qx*qx + p[2]*p[2]).sqrt() - small_r, base_color)
+            let qx = (p[0]*p[0] + p[1]*p[1]).sqrt() - big_r.val();
+            ((qx*qx + p[2]*p[2]).sqrt() - small_r.val(), base_color)
         }
         Solid::Translate(child, t) => {
-            sdf_solid(child, [p[0] - t[0], p[1] - t[1], p[2] - t[2]], base_color)
+            sdf_solid(child, [p[0] - t[0].val(), p[1] - t[1].val(), p[2] - t[2].val()], base_color)
         }
         Solid::Rotate(child, axis, angle) => {
+            let angle = angle.val();
             let (c, s) = (angle.cos(), angle.sin());
             let q = match axis {
                 0 => [p[0], c * p[1] + s * p[2], -s * p[1] + c * p[2]],
@@ -1408,6 +1614,7 @@ fn sdf_solid(solid: &Solid, p: [f64; 3], base_color: Rgb) -> (f64, Rgb) {
             sdf_solid(child, q, base_color)
         }
         Solid::Scale(child, f) => {
+            let f = f.val();
             let (d, c) = sdf_solid(child, [p[0] / f, p[1] / f, p[2] / f], base_color);
             (d * f.abs(), c)
         }
@@ -1427,12 +1634,29 @@ fn sdf_solid(solid: &Solid, p: [f64; 3], base_color: Rgb) -> (f64, Rgb) {
     }
 }
 
+/// تدرج لوني حسب الارتفاع للأسطح بلا لون محدد: أزرق منخفض إلى أحمر مرتفع.
+fn height_rgb(f: f64) -> Rgb {
+    let t = ((f + 2.0) / 4.0).clamp(0.0, 1.0);
+    let stops: [(f64, [f64; 3]); 5] = [
+        (0.0, [26.0, 51.0, 204.0]), (0.35, [0.0, 204.0, 230.0]),
+        (0.6, [26.0, 204.0, 77.0]), (0.85, [255.0, 217.0, 26.0]),
+        (1.0, [230.0, 38.0, 26.0]),
+    ];
+    for w in stops.windows(2) {
+        if t <= w[1].0 {
+            let k = (t - w[0].0) / (w[1].0 - w[0].0);
+            return [0, 1, 2].map(|i| (w[0].1[i] + (w[1].1[i] - w[0].1[i]) * k) as u8);
+        }
+    }
+    [230, 38, 26]
+}
+
 fn scene_sdf(scene: &Scene, p: [f64; 3]) -> (f64, Rgb) {
     let mut best = (f64::INFINITY, [200, 200, 200]);
     for drawn in &scene.drawn {
         let (d, c) = match drawn {
             Drawn::Solid(solid, color) => sdf_solid(solid, p, *color),
-            Drawn::Surface { expr, env, color } => {
+            Drawn::Surface { expr, env, color, gradient } => {
                 if p[0].abs() > 4.2 || p[1].abs() > 4.2 {
                     (f64::INFINITY, *color)
                 } else {
@@ -1444,7 +1668,7 @@ fn scene_sdf(scene: &Scene, p: [f64; 3]) -> (f64, Rgb) {
                         // قصّ السطح عند حدود مربعة نظيفة
                         let edge = (p[0].abs() - 3.2).max(p[1].abs() - 3.2);
                         let d = ((p[2] - f).abs() * 0.65 - 0.035).max(edge);
-                        (d, *color)
+                        (d, if *gradient { height_rgb(f) } else { *color })
                     }
                 }
             }
@@ -1453,9 +1677,50 @@ fn scene_sdf(scene: &Scene, p: [f64; 3]) -> (f64, Rgb) {
                 if f.is_nan() { (f64::INFINITY, *color) }
                 else { (f.abs() * 0.15 - 0.02, *color) }
             }
-            _ => continue,
+            Drawn::Curve2D { expr, env, color } => {
+                let f = eval_at(expr, env, p[0], 0.0, 0.0);
+                if f.is_nan() { (f64::INFINITY, *color) }
+                else {
+                    let dy = p[1] - f;
+                    ((dy * dy + p[2] * p[2]).sqrt() - 0.045, *color)
+                }
+            }
+            Drawn::Implicit2D { expr, env, color } => {
+                let f = eval_at(expr, env, p[0], p[1], 0.0);
+                if f.is_nan() { (f64::INFINITY, *color) }
+                else { ((f * f + p[2] * p[2]).sqrt() - 0.045, *color) }
+            }
+            Drawn::Polar { expr, env, color } => {
+                let th = p[1].atan2(p[0]);
+                let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+                let f = eval_at(expr, env, th, 0.0, 0.0);
+                let f2 = eval_at(expr, env, th + 2.0 * std::f64::consts::PI, 0.0, 0.0);
+                let d = (r - f).abs().min((r - f2).abs());
+                if d.is_nan() { (f64::INFINITY, *color) }
+                else { ((d * d + p[2] * p[2]).sqrt() - 0.045, *color) }
+            }
         };
         if d < best.0 { best = (d, c); }
+    }
+    if scene.show_axes {
+        // محاور س أحمر، ص أخضر، ع أزرق من الأصل، وشبكة أرضية عند ع = -٣٫٤
+        let axes: [([f64; 3], Rgb); 3] = [
+            ([p[0].clamp(0.0, 5.0), 0.0, 0.0], [230, 51, 51]),
+            ([0.0, p[1].clamp(0.0, 5.0), 0.0], [51, 204, 77]),
+            ([0.0, 0.0, p[2].clamp(0.0, 5.0)], [51, 102, 255]),
+        ];
+        for (q, c) in axes {
+            let d = ((p[0]-q[0]).powi(2) + (p[1]-q[1]).powi(2) + (p[2]-q[2]).powi(2))
+                .sqrt() - 0.035;
+            if d < best.0 { best = (d, c); }
+        }
+        let gd = (p[2] + 3.4).abs() - 0.02;
+        let gd = gd.max(p[0].abs() - 5.0).max(p[1].abs() - 5.0);
+        let fx = (p[0] - p[0].round()).abs();
+        let fy = (p[1] - p[1].round()).abs();
+        let line = fx.min(fy) < 0.03;
+        let gc: Rgb = if line { [89, 115, 166] } else { [26, 33, 56] };
+        if gd < best.0 { best = (gd, gc); }
     }
     best
 }
@@ -1541,16 +1806,51 @@ fn render_3d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
 }
 
 fn render_scene(scene: &Scene) -> Canvas {
+    // لوحة واحدة كاملة بالمنظور الفعّال (تلقائي أو يدوي من الواجهة)
     let mut cv = Canvas::new(1280, 760, [16, 20, 34]);
-    render_2d(&mut cv, scene, 24, 24, 560, 712);
-    render_3d(&mut cv, scene, 608, 24, 648, 712);
+    if scene_effective_3d(scene) {
+        render_3d(&mut cv, scene, 0, 0, 1280, 760);
+    } else {
+        render_2d(&mut cv, scene, 0, 0, 1280, 760);
+    }
     cv
 }
 
-// ---------- توليد شيدر WebGL (GLSL) من المشهد: رسم لحظي على GPU ----------
-// نفس المشهد الذي يرسمه محرك SDF البرمجي PNG، لكن يُترجم إلى Fragment Shader
-// فيعمل في المتصفح بـ WebGL2 (Raymarching للمجسمات والأسطح، ومسافة بكسل
+// ---------- توليد شيدر GPU من المشهد: WebGPU (WGSL) وWebGL2 (GLSL) ----------
+// نفس المشهد الذي يرسمه محرك SDF البرمجي PNG، لكن يُترجم إلى شيدر فيعمل في
+// المتصفح لحظيًا على GPU (Raymarching للمجسمات والأسطح، ومسافة بكسل
 // للمنحنيات الضمنية/الصريحة) مع تدوير/تقريب تفاعلي وإعادة رسم عند تعديل الكود.
+// الصفحة تختار تلقائيًا: WebGPU إن دعمه الجهاز، وإلا WebGL2، وإلا PNG احتياطي.
+// المولّد واحد للغتين حتى لا يتباعد المشهد بين المحركين.
+
+#[derive(Clone, Copy, PartialEq)]
+enum ShaderLang { Glsl, Wgsl }
+
+impl ShaderLang {
+    /// منشئ متجه: vec3(...) في GLSL وvec3<f32>(...) في WGSL
+    fn vec(self, n: usize, args: &str) -> String {
+        match self {
+            ShaderLang::Glsl => format!("vec{}({})", n, args),
+            ShaderLang::Wgsl => format!("vec{}<f32>({})", n, args),
+        }
+    }
+    /// إعلان متغير محلي: النوع نفسه في GLSL وlet/var في WGSL
+    fn decl(self, ty: &str, mutable: bool) -> &'static str {
+        match self {
+            ShaderLang::Glsl => match ty {
+                "float" => "float", "vec2" => "vec2", "vec3" => "vec3", _ => "vec4",
+            },
+            ShaderLang::Wgsl => if mutable { "var" } else { "let" },
+        }
+    }
+    /// شرط ? قيمة_صح : قيمة_خطأ — select في WGSL ترتيبها معكوس
+    fn pick(self, cond: &str, yes: &str, no: &str) -> String {
+        match self {
+            ShaderLang::Glsl => format!("{} ? {} : {}", cond, yes, no),
+            ShaderLang::Wgsl => format!("select({}, {}, {})", no, yes, cond),
+        }
+    }
+}
 
 fn glsl_num(n: f64) -> String {
     if !n.is_finite() { return "0.0".into(); }
@@ -1558,13 +1858,15 @@ fn glsl_num(n: f64) -> String {
     let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
     if s.contains('.') { s } else { format!("{}.0", s) }
 }
-fn glsl_color(c: Rgb) -> String {
-    format!("vec3({:.4},{:.4},{:.4})",
-        c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0)
+fn shader_color(c: Rgb, lang: ShaderLang) -> String {
+    lang.vec(3, &format!("{:.4},{:.4},{:.4}",
+        c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0))
 }
 
-/// تعبير تبيان -> GLSL، حيث P = (س، ص، ع)؛ الثوابت من البيئة تُضمَّن قيمًا.
-fn expr_glsl(e: &Expr, env: &HashMap<String, Value>) -> Result<String, String> {
+/// تعبير تبيان -> شيدر، حيث P = (س، ص، ع)؛ الثوابت من البيئة تُضمَّن قيمًا.
+/// أسماء الدوال الرياضية واحدة في GLSL وWGSL، فالتعبير مشترك بينهما.
+fn expr_shader(e: &Expr, env: &HashMap<String, Value>, lang: ShaderLang,
+               sliders: &[SliderDef]) -> Result<String, String> {
     Ok(match e {
         Expr::Num(n) => glsl_num(*n),
         Expr::Bool(b) => if *b { "1.0".into() } else { "0.0".into() },
@@ -1572,19 +1874,30 @@ fn expr_glsl(e: &Expr, env: &HashMap<String, Value>) -> Result<String, String> {
             "س" | "θ" => "P.x".into(),
             "ص" => "P.y".into(),
             "ع" => "P.z".into(),
-            _ => match env.get(name) {
+            // «زمن» والمنزلقات قيم حية Uniform لا ثوابت مضمّنة
+            "زمن" => match lang {
+                ShaderLang::Glsl => "uTime".into(),
+                ShaderLang::Wgsl => "u.time".into(),
+            },
+            _ => match sliders.iter().position(|sl| &sl.name == name) {
+                Some(i) => match lang {
+                    ShaderLang::Glsl => format!("uSliders[{}]", i),
+                    ShaderLang::Wgsl => format!("u.sliders[{}][{}]", i / 4, i % 4),
+                },
+                None => match env.get(name) {
                 Some(Value::Num(n)) => glsl_num(*n),
                 _ => return Err(format!(
                     "لا يمكن رسم «{}» على GPU: ليس س/ص/ع ولا ثابتًا عدديًا", name)),
+                },
             },
         },
         Expr::Unary(op, a) => match op.as_str() {
-            "-" => format!("(-{})", expr_glsl(a, env)?),
-            "ليس" => format!("(1.0 - step(0.5, {}))", expr_glsl(a, env)?),
+            "-" => format!("(-{})", expr_shader(a, env, lang, sliders)?),
+            "ليس" => format!("(1.0 - step(0.5, {}))", expr_shader(a, env, lang, sliders)?),
             _ => return Err(format!("عامل أحادي لا يُرسم على GPU: {}", op)),
         },
         Expr::Binary(op, a, b) => {
-            let (x, y) = (expr_glsl(a, env)?, expr_glsl(b, env)?);
+            let (x, y) = (expr_shader(a, env, lang, sliders)?, expr_shader(b, env, lang, sliders)?);
             match op.as_str() {
                 "+" => format!("({} + {})", x, y),
                 "-" => format!("({} - {})", x, y),
@@ -1615,7 +1928,7 @@ fn expr_glsl(e: &Expr, env: &HashMap<String, Value>) -> Result<String, String> {
                 return Err(format!("«{}» تحتاج معاملًا واحدًا للرسم", name));
             }
             // حماية مجال التعريف من NaN الذي يفسد الشيدر كله
-            let a = expr_glsl(&args[0], env)?;
+            let a = expr_shader(&args[0], env, lang, sliders)?;
             match f {
                 "sqrt" => format!("sqrt(max({}, 0.0))", a),
                 "log" => format!("log(max({}, 1e-12))", a),
@@ -1627,127 +1940,237 @@ fn expr_glsl(e: &Expr, env: &HashMap<String, Value>) -> Result<String, String> {
     })
 }
 
-struct GlslGen { funcs: Vec<String>, next: usize }
-impl GlslGen {
-    fn solid(&mut self, s: &Solid, base: Rgb) -> String {
+struct ShaderGen { funcs: Vec<String>, next: usize, lang: ShaderLang }
+impl ShaderGen {
+    fn solid(&mut self, s: &Solid, base: Rgb, sliders: &[SliderDef]) -> Result<String, String> {
+        let lang = self.lang;
+        let (v2, v3, v4) = (|a: &str| lang.vec(2, a), |a: &str| lang.vec(3, a), |a: &str| lang.vec(4, a));
+        let (df, d2, d3, d4) = (lang.decl("float", false), lang.decl("vec2", false),
+                                lang.decl("vec3", false), lang.decl("vec4", false));
+        let col = shader_color(base, lang);
         let id = self.next; self.next += 1;
         let name = format!("sdf{}", id);
         // احجز المكان أولًا حتى تسبق دوال الأبناء في الترتيب النهائي
         self.funcs.push(String::new());
         let body = match s {
             Solid::Sphere(r) => format!(
-                "return vec4(length(p) - {}, {});", glsl_num(*r), glsl_color(base)),
+                "return {};", v4(&format!("length(p) - {}, {}", r.shader(lang, sliders)?, col))),
             Solid::Cube(x, y, z) => format!(
-                "vec3 d = abs(p) - vec3({},{},{}); \
-                 return vec4(length(max(d, 0.0)) + min(max(d.x, max(d.y, d.z)), 0.0), {});",
-                glsl_num(x / 2.0), glsl_num(y / 2.0), glsl_num(z / 2.0), glsl_color(base)),
+                "{d3} d = abs(p) - {half}; \
+                 return {ret};",
+                half = v3(&format!("{}/2.0,{}/2.0,{}/2.0",
+                    x.shader(lang, sliders)?, y.shader(lang, sliders)?, z.shader(lang, sliders)?)),
+                ret = v4(&format!(
+                    "length(max(d, {z3})) + min(max(d.x, max(d.y, d.z)), 0.0), {col}",
+                    z3 = v3("0.0")))),
             Solid::Cylinder(r, h) => format!(
-                "vec2 d = vec2(length(p.xy) - {}, abs(p.z) - {}); \
-                 return vec4(length(max(d, 0.0)) + min(max(d.x, d.y), 0.0), {});",
-                glsl_num(*r), glsl_num(h / 2.0), glsl_color(base)),
-            Solid::Cone(r, h) => format!(
-                "float q = length(p.xy); float t = clamp((p.z + {hh}) / {h}, 0.0, 1.0); \
-                 float side = (q - {r} * (1.0 - t)) * {k}; \
-                 float d = max(side, max(p.z - {hh}, -{hh} - p.z)); \
-                 return vec4(d, {c});",
-                hh = glsl_num(h / 2.0), h = glsl_num(*h), r = glsl_num(*r),
-                k = glsl_num(h / (h * h + r * r).sqrt()), c = glsl_color(base)),
+                "{d2} d = {dd}; \
+                 return {ret};",
+                dd = v2(&format!("length(p.xy) - {}, abs(p.z) - {}/2.0",
+                    r.shader(lang, sliders)?, h.shader(lang, sliders)?)),
+                ret = v4(&format!(
+                    "length(max(d, {z2})) + min(max(d.x, d.y), 0.0), {col}", z2 = v2("0.0")))),
+            Solid::Cone(r, h) => {
+                let (rs, hs) = (r.shader(lang, sliders)?, h.shader(lang, sliders)?);
+                format!(
+                "{df} q = length(p.xy); {df} t = clamp((p.z + {hs}/2.0) / {hs}, 0.0, 1.0); \
+                 {df} side = (q - {rs} * (1.0 - t)) * ({hs} / sqrt({hs}*{hs} + {rs}*{rs})); \
+                 {df} d = max(side, max(p.z - {hs}/2.0, -{hs}/2.0 - p.z)); \
+                 return {ret};",
+                ret = v4(&format!("d, {}", col)))
+            }
             Solid::Torus(big, small) => format!(
-                "vec2 q = vec2(length(p.xy) - {}, p.z); \
-                 return vec4(length(q) - {}, {});",
-                glsl_num(*big), glsl_num(*small), glsl_color(base)),
+                "{d2} q = {qq}; \
+                 return {ret};",
+                qq = v2(&format!("length(p.xy) - {}, p.z", big.shader(lang, sliders)?)),
+                ret = v4(&format!("length(q) - {}, {}", small.shader(lang, sliders)?, col))),
             Solid::Translate(child, t) => {
-                let c = self.solid(child, base);
-                format!("return {}(p - vec3({},{},{}));", c,
-                    glsl_num(t[0]), glsl_num(t[1]), glsl_num(t[2]))
+                let c = self.solid(child, base, sliders)?;
+                format!("return {}(p - {});", c,
+                    v3(&format!("{},{},{}", t[0].shader(lang, sliders)?,
+                        t[1].shader(lang, sliders)?, t[2].shader(lang, sliders)?)))
             }
             Solid::Rotate(child, axis, angle) => {
-                let c = self.solid(child, base);
-                let (co, si) = (glsl_num(angle.cos()), glsl_num(angle.sin()));
+                let c = self.solid(child, base, sliders)?;
+                let a = angle.shader(lang, sliders)?;
+                let (co, si) = (format!("cos({})", a), format!("sin({})", a));
                 let q = match axis {
-                    0 => format!("vec3(p.x, {co}*p.y + {si}*p.z, -{si}*p.y + {co}*p.z)"),
-                    1 => format!("vec3({co}*p.x - {si}*p.z, p.y, {si}*p.x + {co}*p.z)"),
-                    _ => format!("vec3({co}*p.x + {si}*p.y, -{si}*p.x + {co}*p.y, p.z)"),
+                    0 => format!("p.x, {co}*p.y + {si}*p.z, -{si}*p.y + {co}*p.z"),
+                    1 => format!("{co}*p.x - {si}*p.z, p.y, {si}*p.x + {co}*p.z"),
+                    _ => format!("{co}*p.x + {si}*p.y, -{si}*p.x + {co}*p.y, p.z"),
                 };
-                format!("return {}({});", c, q)
+                format!("return {}({});", c, v3(&q))
             }
             Solid::Scale(child, f) => {
-                let c = self.solid(child, base);
-                format!("vec4 r = {}(p / {}); return vec4(r.x * {}, r.yzw);",
-                    c, glsl_num(*f), glsl_num(f.abs()))
+                let c = self.solid(child, base, sliders)?;
+                let fs = f.shader(lang, sliders)?;
+                format!("{d4} r = {}(p / {}); return {};",
+                    c, fs, v4(&format!("r.x * abs({}), r.yzw", fs)))
             }
             Solid::Colored(child, rgb) => {
-                let c = self.solid(child, *rgb);
-                format!("vec4 r = {}(p); return vec4(r.x, {});", c, glsl_color(*rgb))
+                let c = self.solid(child, *rgb, sliders)?;
+                format!("{d4} r = {}(p); return {};",
+                    c, v4(&format!("r.x, {}", shader_color(*rgb, lang))))
             }
             Solid::Boolean(op, a, b) => {
-                let (ca, cb) = (self.solid(a, base), self.solid(b, base));
+                let (ca, cb) = (self.solid(a, base, sliders)?, self.solid(b, base, sliders)?);
+                let head = format!("{d4} A = {ca}(p); {d4} B = {cb}(p); return ");
                 match op.as_str() {
-                    "اتحاد" => format!(
-                        "vec4 A = {ca}(p); vec4 B = {cb}(p); return A.x < B.x ? A : B;"),
-                    "تقاطع" => format!(
-                        "vec4 A = {ca}(p); vec4 B = {cb}(p); return A.x > B.x ? A : B;"),
-                    _ => format!(
-                        "vec4 A = {ca}(p); vec4 B = {cb}(p); \
-                         return -B.x > A.x ? vec4(-B.x, B.yzw) : vec4(A.x, A.yzw);"),
+                    "اتحاد" => format!("{}{};", head, lang.pick("A.x < B.x", "A", "B")),
+                    "تقاطع" => format!("{}{};", head, lang.pick("A.x > B.x", "A", "B")),
+                    _ => format!("{}{};", head, lang.pick("-B.x > A.x",
+                        &v4("-B.x, B.yzw"), &v4("A.x, A.yzw"))),
                 }
             }
         };
-        self.funcs[id] = format!("vec4 {}(vec3 p) {{ {} }}", name, body);
-        name
+        self.funcs[id] = match lang {
+            ShaderLang::Glsl => format!("vec4 {}(vec3 p) {{ {} }}", name, body),
+            ShaderLang::Wgsl => format!("fn {}(p: vec3<f32>) -> vec4<f32> {{ {} }}", name, body),
+        };
+        Ok(name)
     }
 }
 
-/// Fragment Shader كامل (WebGL2 / GLSL ES 3.0) للمشهد.
-/// اللوحة اليسرى 2D واليمنى 3D كما في PNG؛ uSplit يحدد الفاصل.
-fn scene_glsl(scene: &Scene) -> Result<String, String> {
-    let mut gen = GlslGen { funcs: Vec::new(), next: 0 };
+/// شيدر كامل للمشهد بلغة المحرك المطلوب. لوحة واحدة كاملة: uView/u.view
+/// يختار منظور 2D المسطّح (تحريك/تقريب) أو 3D المداري، والواجهة تحدده
+/// تلقائيًا من scene_view أو يدويًا من زر [تلقائي|2D|3D].
+fn scene_shader(scene: &Scene, lang: ShaderLang) -> Result<String, String> {
+    scene_shader_view(scene, lang, scene_is_3d(scene))
+}
+
+/// شيدر لمنظور واحد فعّال: الدالة غير المستعملة تُستبدل بجسم فارغ، فلا يدفع
+/// جهاز ضعيف (أو SwiftShader) كلفة Raymarching في منظور 2D ولا العكس.
+fn scene_shader_view(scene: &Scene, lang: ShaderLang, view3d: bool)
+    -> Result<String, String> {
+    let mut gen = ShaderGen { funcs: Vec::new(), next: 0, lang };
+    let (v3, v4) = (|a: &str| lang.vec(3, a), |a: &str| lang.vec(4, a));
+    let df = lang.decl("float", false);
     let mut sdf_terms: Vec<String> = Vec::new();
     let mut curve_lines: Vec<String> = Vec::new();
+    let mut curve_funcs: Vec<String> = Vec::new();
     for drawn in &scene.drawn {
         match drawn {
             Drawn::Solid(solid, color) => {
-                let f = gen.solid(solid, *color);
+                let f = gen.solid(solid, *color, &scene.sliders)?;
                 sdf_terms.push(format!("best = nearer(best, {}(P));", f));
             }
-            Drawn::Surface { expr, env, color } => {
-                let e = expr_glsl(expr, env)?;
+            Drawn::Surface { expr, env, color, gradient } => {
+                let e = expr_shader(expr, env, lang, &scene.sliders)?;
+                let col = if *gradient {
+                    "heightColor(f)".to_string()
+                } else {
+                    shader_color(*color, lang)
+                };
                 sdf_terms.push(format!(
-                    "{{ float f = {e}; float edge = max(abs(P.x) - 3.2, abs(P.y) - 3.2); \
-                     float d = max(abs(P.z - f) * 0.65 - 0.035, edge); \
-                     if (abs(P.x) < 4.2 && abs(P.y) < 4.2) \
-                     best = nearer(best, vec4(d, {c})); }}", c = glsl_color(*color)));
+                    "{{ {df} f = {e}; {df} edge = max(abs(P.x) - 3.2, abs(P.y) - 3.2); \
+                     {df} d = max(abs(P.z - f) * 0.65 - 0.035, edge); \
+                     if (abs(P.x) < 4.2 && abs(P.y) < 4.2) {{ \
+                     best = nearer(best, {ret}); }} }}",
+                    ret = v4(&format!("d, {}", col))));
             }
             Drawn::Implicit3D { expr, env, color } => {
-                let e = expr_glsl(expr, env)?;
+                let e = expr_shader(expr, env, lang, &scene.sliders)?;
                 sdf_terms.push(format!(
-                    "{{ float f = {e}; best = nearer(best, vec4(abs(f) * 0.15 - 0.02, {c})); }}",
-                    c = glsl_color(*color)));
+                    "{{ {df} f = {e}; best = nearer(best, {ret}); }}",
+                    ret = v4(&format!("abs(f) * 0.15 - 0.02, {}", shader_color(*color, lang)))));
             }
-            Drawn::Curve2D { expr, env, color } => {
-                let e = expr_glsl(expr, env)?;
-                curve_lines.push(format!(
-                    "{{ vec3 P = vec3(q, 0.0); float f = q.y - ({e}); \
-                     col = blendCurve(col, f, {c}); }}", c = glsl_color(*color)));
-            }
-            Drawn::Implicit2D { expr, env, color } => {
-                let e = expr_glsl(expr, env)?;
-                curve_lines.push(format!(
-                    "{{ vec3 P = vec3(q, 0.0); float f = {e}; \
-                     col = blendCurve(col, f, {c}); }}", c = glsl_color(*color)));
-            }
-            Drawn::Polar { expr, env, color } => {
-                let e = expr_glsl(expr, env)?;
-                curve_lines.push(format!(
-                    "{{ float th = atan(q.y, q.x); float rr = length(q); \
-                     vec3 P = vec3(th, 0.0, 0.0); float f1 = rr - ({e}); \
-                     P = vec3(th + 6.28318530718, 0.0, 0.0); float f2 = rr - ({e}); \
-                     float f = abs(f1) < abs(f2) ? f1 : f2; \
-                     col = blendCurve(col, f, {c}); }}", c = glsl_color(*color)));
+            Drawn::Curve2D { .. } | Drawn::Implicit2D { .. } | Drawn::Polar { .. } => {
+                // جسم دالة المنحنى f(q): صفرها هو المنحنى نفسه
+                let (body, color) = match drawn {
+                    Drawn::Curve2D { expr, env, color } => (format!(
+                        "{d3} P = {p}; return q.y - ({e});",
+                        d3 = lang.decl("vec3", false), p = v3("q, 0.0"),
+                        e = expr_shader(expr, env, lang, &scene.sliders)?), *color),
+                    Drawn::Implicit2D { expr, env, color } => (format!(
+                        "{d3} P = {p}; return {e};",
+                        d3 = lang.decl("vec3", false), p = v3("q, 0.0"),
+                        e = expr_shader(expr, env, lang, &scene.sliders)?), *color),
+                    Drawn::Polar { expr, env, color } => {
+                        let e = expr_shader(expr, env, lang, &scene.sliders)?;
+                        let atan = match lang {
+                            ShaderLang::Glsl => "atan", ShaderLang::Wgsl => "atan2" };
+                        (format!(
+                            "{df} th = {atan}(q.y, q.x); {df} rr = length(q); \
+                             {d3m} P = {p1}; {df} f1 = rr - ({e}); \
+                             P = {p2}; {df} f2 = rr - ({e}); \
+                             return {pick};",
+                            d3m = lang.decl("vec3", true),
+                            p1 = v3("th, 0.0, 0.0"), p2 = v3("th + 6.28318530718, 0.0, 0.0"),
+                            pick = lang.pick("abs(f1) < abs(f2)", "f1", "f2")), *color)
+                    }
+                    _ => unreachable!(),
+                };
+                let c = shader_color(color, lang);
+                // دالة منحنى واحدة للغتين: تُستعمل في لوحة 2D، وكأنبوب
+                // على مستوي ع=0 في 3D حتى لا تختفي المنحنيات في مشهد مختلط
+                let name = format!("curve{}", curve_funcs.len());
+                curve_funcs.push(match lang {
+                    ShaderLang::Glsl => format!("float {}(vec2 q) {{ {} }}", name, body),
+                    ShaderLang::Wgsl => format!("fn {}(q: vec2<f32>) -> f32 {{ {} }}", name, body),
+                });
+                match lang {
+                    ShaderLang::Glsl => {
+                        curve_lines.push(format!(
+                            "{{ float f = {name}(q); col = blendCurve(col, f, {c}); }}"));
+                        sdf_terms.push(format!(
+                            "{{ vec2 q2 = P.xy; float f = {name}(q2); \
+                             float e = 0.01; \
+                             vec2 g = vec2({name}(q2 + vec2(e, 0.0)) - f, \
+                                            {name}(q2 + vec2(0.0, e)) - f) / e; \
+                             float d2 = abs(f) / max(length(g), 0.001); \
+                             float d = sqrt(d2 * d2 + P.z * P.z) - 0.045; \
+                             best = nearer(best, vec4(d, {c})); }}"));
+                    }
+                    ShaderLang::Wgsl => {
+                        curve_lines.push(format!(
+                            "{{ let f = {name}(q); \
+                             let g = vec2<f32>({name}(q + vec2<f32>(dq, 0.0)) - f, \
+                                                {name}(q + vec2<f32>(0.0, dq)) - f); \
+                             col = blendCurve(col, f, length(g), {c}); }}"));
+                        sdf_terms.push(format!(
+                            "{{ let q2 = P.xy; let f = {name}(q2); \
+                             let e = 0.01; \
+                             let g = vec2<f32>({name}(q2 + vec2<f32>(e, 0.0)) - f, \
+                                                {name}(q2 + vec2<f32>(0.0, e)) - f) / e; \
+                             let d2 = abs(f) / max(length(g), 0.001); \
+                             let d = sqrt(d2 * d2 + P.z * P.z) - 0.045; \
+                             best = nearer(best, vec4<f32>(d, {c})); }}"));
+                    }
+                }
             }
         }
     }
-    let shader = format!(r#"#version 300 es
+    // الأبناء أرقامهم أعلى من الآباء، والعكس يضمن تعريفهم قبل الاستعمال في GLSL
+    let funcs = gen.funcs.iter().rev().cloned().collect::<Vec<_>>().join("\n");
+    let sdf_terms = sdf_terms.join("\n    ");
+    let curve_lines = curve_lines.join("\n    ");
+    let curve_funcs = curve_funcs.join("\n");
+    // محاور س/ص/ع وشبكة أرضية داخل SDF نفسه (تُحجب بالمجسمات طبيعيًا)،
+    // تُطفأ بـ uAxes/u.axes من زر الواجهة
+    let axes_glsl = r#"
+    if (uAxes > 0.5) {
+        best = nearer(best, vec4(length(P - vec3(clamp(P.x, 0.0, 5.0), 0.0, 0.0)) - 0.035, vec3(0.90, 0.20, 0.20)));
+        best = nearer(best, vec4(length(P - vec3(0.0, clamp(P.y, 0.0, 5.0), 0.0)) - 0.035, vec3(0.20, 0.80, 0.30)));
+        best = nearer(best, vec4(length(P - vec3(0.0, 0.0, clamp(P.z, 0.0, 5.0))) - 0.035, vec3(0.20, 0.40, 1.00)));
+        float gd = max(abs(P.z + 3.4) - 0.02, max(abs(P.x) - 5.0, abs(P.y) - 5.0));
+        vec2 gf = abs(fract(P.xy + 0.5) - 0.5);
+        float gline = 1.0 - smoothstep(0.0, 0.035, min(gf.x, gf.y));
+        vec3 gcol = mix(vec3(0.10, 0.13, 0.22), vec3(0.35, 0.45, 0.65), gline * 0.85);
+        best = nearer(best, vec4(gd, gcol));
+    }"#;
+    let axes_wgsl = r#"
+    if (u.axes > 0.5) {
+        best = nearer(best, vec4<f32>(length(P - vec3<f32>(clamp(P.x, 0.0, 5.0), 0.0, 0.0)) - 0.035, vec3<f32>(0.90, 0.20, 0.20)));
+        best = nearer(best, vec4<f32>(length(P - vec3<f32>(0.0, clamp(P.y, 0.0, 5.0), 0.0)) - 0.035, vec3<f32>(0.20, 0.80, 0.30)));
+        best = nearer(best, vec4<f32>(length(P - vec3<f32>(0.0, 0.0, clamp(P.z, 0.0, 5.0))) - 0.035, vec3<f32>(0.20, 0.40, 1.00)));
+        let gd = max(abs(P.z + 3.4) - 0.02, max(abs(P.x) - 5.0, abs(P.y) - 5.0));
+        let gf = abs(fract(P.xy + vec2<f32>(0.5)) - vec2<f32>(0.5));
+        let gline = 1.0 - smoothstep(0.0, 0.035, min(gf.x, gf.y));
+        let gcol = mix(vec3<f32>(0.10, 0.13, 0.22), vec3<f32>(0.35, 0.45, 0.65), gline * 0.85);
+        best = nearer(best, vec4<f32>(gd, gcol));
+    }"#;
+    let shader = match lang {
+        ShaderLang::Glsl => format!(r#"#version 300 es
 precision highp float;
 out vec4 fragColor;
 uniform vec2 uRes;
@@ -1755,7 +2178,12 @@ uniform float uTime;
 uniform float uYaw;
 uniform float uPitch;
 uniform float uDist;
-uniform float uSplit;
+uniform float uView;
+uniform float uAxes;
+uniform vec2 uPan;
+uniform float uScale;
+uniform float uLight;
+uniform float uSliders[8];
 
 float tpow(float a, float b) {{
     if (a < 0.0 && abs(b - round(b)) < 0.001)
@@ -1763,10 +2191,20 @@ float tpow(float a, float b) {{
     return pow(max(a, 0.0), b);
 }}
 vec4 nearer(vec4 a, vec4 b) {{ return b.x < a.x ? b : a; }}
+vec3 heightColor(float f) {{
+    float t = clamp((f + 2.0) / 4.0, 0.0, 1.0);
+    vec3 c = mix(vec3(0.10, 0.20, 0.80), vec3(0.00, 0.80, 0.90), smoothstep(0.0, 0.35, t));
+    c = mix(c, vec3(0.10, 0.80, 0.30), smoothstep(0.35, 0.60, t));
+    c = mix(c, vec3(1.00, 0.85, 0.10), smoothstep(0.60, 0.85, t));
+    c = mix(c, vec3(0.90, 0.15, 0.10), smoothstep(0.85, 1.0, t));
+    return c;
+}}
 {funcs}
+{curve_funcs}
 vec4 sceneSDF(vec3 P) {{
     vec4 best = vec4(1e9, vec3(0.8));
     {sdf_terms}
+    {axes_glsl}
     return best;
 }}
 vec3 sceneNormal(vec3 p) {{
@@ -1783,21 +2221,29 @@ vec3 blendCurve(vec3 col, float f, vec3 c) {{
     return mix(col, c, a);
 }}
 vec3 render2D(vec2 frag, vec2 panelSize) {{
-    vec2 q = (frag - panelSize * 0.5) / min(panelSize.x, panelSize.y) * 13.0;
-    vec3 col = vec3(0.980, 0.980, 0.969);
-    vec2 g = abs(fract(q) - 0.5) / fwidth(q);
-    float grid = 1.0 - min(min(g.x, g.y), 1.0);
-    col = mix(col, vec3(0.882, 0.894, 0.910), grid * 0.9);
-    vec2 ax = abs(q) / fwidth(q);
-    float axis = 1.0 - min(min(ax.x, ax.y), 1.0);
-    col = mix(col, vec3(0.35), axis);
+    // منظور مسطّح: تحريك uPan وتقريب uScale (وحدات رياضية عبر اللوحة)، بلا دوران
+    vec2 q = (frag - panelSize * 0.5) / min(panelSize.x, panelSize.y) * uScale + uPan;
+    vec3 col = mix(vec3(0.063, 0.078, 0.137), vec3(0.980, 0.980, 0.969), uLight);
+    if (uAxes > 0.5) {{
+        vec2 g = abs(fract(q) - 0.5) / fwidth(q);
+        float grid = 1.0 - min(min(g.x, g.y), 1.0);
+        vec3 gridCol = mix(vec3(0.16, 0.20, 0.34), vec3(0.882, 0.894, 0.910), uLight);
+        col = mix(col, gridCol, grid * 0.9);
+        vec2 g5 = abs(fract(q / 5.0) - 0.5) / (fwidth(q) / 5.0);
+        float grid5 = 1.0 - min(min(g5.x, g5.y), 1.0);
+        col = mix(col, gridCol * 0.75, grid5 * 0.7);
+        vec2 ax = abs(q) / fwidth(q);
+        float axis = 1.0 - min(min(ax.x, ax.y), 1.0);
+        col = mix(col, mix(vec3(0.75), vec3(0.30), uLight), axis);
+    }}
     {curve_lines}
     return col;
 }}
 vec3 render3D(vec2 frag, vec2 panelSize) {{
     vec2 uv = (2.0 * frag - panelSize) / panelSize.y;
     float tbg = frag.y / panelSize.y;
-    vec3 col = mix(vec3(0.043, 0.059, 0.102), vec3(0.110, 0.145, 0.255), tbg);
+    vec3 col = mix(mix(vec3(0.043, 0.059, 0.102), vec3(0.110, 0.145, 0.255), tbg),
+                   mix(vec3(0.86, 0.90, 0.97), vec3(0.97, 0.98, 1.00), tbg), uLight);
     vec3 target = vec3(0.0, 0.0, 0.3);
     vec3 eye = target + uDist * vec3(sin(uYaw) * cos(uPitch),
                                       -cos(uYaw) * cos(uPitch), sin(uPitch));
@@ -1833,24 +2279,170 @@ vec3 render3D(vec2 frag, vec2 panelSize) {{
     return col;
 }}
 void main() {{
-    vec2 frag = gl_FragCoord.xy;
-    float splitX = uRes.x * uSplit;
-    vec3 col;
-    if (frag.x < splitX) {{
-        col = render2D(frag, vec2(splitX, uRes.y));
-    }} else {{
-        col = render3D(vec2(frag.x - splitX, frag.y),
-                       vec2(uRes.x - splitX, uRes.y));
-    }}
-    if (abs(frag.x - splitX) < 1.5) col = vec3(0.10, 0.12, 0.20);
+    // لوحة واحدة كاملة: uView=0 منظور 2D مسطّح، 1 منظور 3D مداري
+    vec3 col = uView < 0.5 ? render2D(gl_FragCoord.xy, uRes)
+                           : render3D(gl_FragCoord.xy, uRes);
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }}
-"#,
-        // الأبناء أرقامهم أعلى من الآباء، والعكس يضمن تعريفهم قبل الاستعمال في GLSL
-        funcs = gen.funcs.iter().rev().cloned().collect::<Vec<_>>().join("\n"),
-        sdf_terms = sdf_terms.join("\n    "),
-        curve_lines = curve_lines.join("\n    "));
-    Ok(shader)
+"#),
+        ShaderLang::Wgsl => format!(r#"// تبيان — شيدر WebGPU (WGSL) مولّد من نفس مشهد GLSL
+struct Uniforms {{
+    res: vec2<f32>, time: f32, yaw: f32, pitch: f32, dist: f32, view: f32, axes: f32,
+    sliders: array<vec4<f32>, 2>,
+    pan: vec2<f32>, scale: f32, light: f32,
+}}
+@group(0) @binding(0) var<uniform> u: Uniforms;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    return vec4<f32>(pos[i], 0.0, 1.0);
+}}
+
+fn tpow(a: f32, b: f32) -> f32 {{
+    if (a < 0.0 && abs(b - round(b)) < 0.001) {{
+        let s = select(1.0, -1.0, (abs(round(b)) % 2.0) == 1.0);
+        return s * pow(-a, b);
+    }}
+    return pow(max(a, 0.0), b);
+}}
+fn nearer(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {{
+    return select(a, b, b.x < a.x);
+}}
+fn heightColor(f: f32) -> vec3<f32> {{
+    let t = clamp((f + 2.0) / 4.0, 0.0, 1.0);
+    var c = mix(vec3<f32>(0.10, 0.20, 0.80), vec3<f32>(0.00, 0.80, 0.90), smoothstep(0.0, 0.35, t));
+    c = mix(c, vec3<f32>(0.10, 0.80, 0.30), smoothstep(0.35, 0.60, t));
+    c = mix(c, vec3<f32>(1.00, 0.85, 0.10), smoothstep(0.60, 0.85, t));
+    c = mix(c, vec3<f32>(0.90, 0.15, 0.10), smoothstep(0.85, 1.0, t));
+    return c;
+}}
+{funcs}
+{curve_funcs}
+fn sceneSDF(P: vec3<f32>) -> vec4<f32> {{
+    var best = vec4<f32>(1e9, vec3<f32>(0.8));
+    {sdf_terms}
+    {axes_wgsl}
+    return best;
+}}
+fn sceneNormal(p: vec3<f32>) -> vec3<f32> {{
+    let e = 0.002;
+    let k = vec2<f32>(1.0, -1.0);
+    return normalize(k.xyy * sceneSDF(p + k.xyy * e).x +
+                     k.yyx * sceneSDF(p + k.yyx * e).x +
+                     k.yxy * sceneSDF(p + k.yxy * e).x +
+                     k.xxx * sceneSDF(p + k.xxx * e).x);
+}}
+fn blendCurve(col: vec3<f32>, f: f32, fw: f32, c: vec3<f32>) -> vec3<f32> {{
+    let px = abs(f) / max(fw, 1e-9);
+    let a = 1.0 - smoothstep(1.1, 2.2, px);
+    return mix(col, c, a);
+}}
+fn render2D(frag: vec2<f32>, panelSize: vec2<f32>) -> vec3<f32> {{
+    let q = (frag - panelSize * 0.5) / min(panelSize.x, panelSize.y) * u.scale + u.pan;
+    let dq = u.scale / min(panelSize.x, panelSize.y);   // وحدات q لكل بكسل
+    var col = mix(vec3<f32>(0.063, 0.078, 0.137), vec3<f32>(0.980, 0.980, 0.969), u.light);
+    if (u.axes > 0.5) {{
+        let g = abs(fract(q) - 0.5) / dq;
+        let grid = 1.0 - min(min(g.x, g.y), 1.0);
+        let gridCol = mix(vec3<f32>(0.16, 0.20, 0.34), vec3<f32>(0.882, 0.894, 0.910), u.light);
+        col = mix(col, gridCol, grid * 0.9);
+        let g5 = abs(fract(q / 5.0) - 0.5) / (dq / 5.0);
+        let grid5 = 1.0 - min(min(g5.x, g5.y), 1.0);
+        col = mix(col, gridCol * 0.75, grid5 * 0.7);
+        let ax = abs(q) / dq;
+        let axis = 1.0 - min(min(ax.x, ax.y), 1.0);
+        col = mix(col, mix(vec3<f32>(0.75), vec3<f32>(0.30), u.light), axis);
+    }}
+    {curve_lines}
+    return col;
+}}
+fn render3D(frag: vec2<f32>, panelSize: vec2<f32>) -> vec3<f32> {{
+    let uv = (2.0 * frag - panelSize) / panelSize.y;
+    let tbg = frag.y / panelSize.y;
+    var col = mix(mix(vec3<f32>(0.043, 0.059, 0.102), vec3<f32>(0.110, 0.145, 0.255), tbg),
+                  mix(vec3<f32>(0.86, 0.90, 0.97), vec3<f32>(0.97, 0.98, 1.00), tbg), u.light);
+    let tgt = vec3<f32>(0.0, 0.0, 0.3);
+    let eye = tgt + u.dist * vec3<f32>(sin(u.yaw) * cos(u.pitch),
+                                           -cos(u.yaw) * cos(u.pitch), sin(u.pitch));
+    let fwd = normalize(tgt - eye);
+    let right = normalize(cross(fwd, vec3<f32>(0.0, 0.0, 1.0)));
+    let up = cross(right, fwd);
+    let dir = normalize(fwd + right * uv.x * 0.62 + up * uv.y * 0.62);
+    let b = dot(eye, dir);
+    let c0 = dot(eye, eye) - 72.25;
+    let disc = b * b - c0;
+    if (disc >= 0.0) {{
+        var t = max(-b - sqrt(disc), 0.0);
+        var hit = vec4<f32>(1e9, vec3<f32>(0.8));
+        var p = eye;
+        for (var i = 0; i < 160; i++) {{
+            p = eye + dir * t;
+            hit = sceneSDF(p);
+            if (hit.x < 0.0025 || t > 45.0) {{ break; }}
+            t += max(hit.x * 0.85, 0.004);
+        }}
+        if (hit.x < 0.01 && t <= 45.0) {{
+            let n = sceneNormal(p);
+            let light = normalize(vec3<f32>(0.6, -0.4, 0.9));
+            let viewDir = normalize(eye - p);
+            let diffuse = max(dot(n, light), 0.0);
+            let halfv = normalize(light + viewDir);
+            let spec = pow(max(dot(n, halfv), 0.0), 48.0) * 0.55;
+            let fres = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.18;
+            let shade = 0.28 + 0.85 * diffuse;
+            col = hit.yzw * shade + vec3<f32>(spec + fres);
+        }}
+    }}
+    return col;
+}}
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {{
+    // موضع WebGPU أصله أعلى اليسار (y لأسفل)، عكس WebGL — نقلبه
+    // حتى يطابق مشهد WebGL2 تمامًا (المحاور والكاميرا والتدرج).
+    let frag = vec2<f32>(pos.x, u.res.y - pos.y);
+    var col: vec3<f32>;
+    if (u.view > 0.5) {{ col = render3D(frag, u.res); }}
+    else {{ col = render2D(frag, u.res); }}
+    return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}}
+"#),
+    };
+    Ok(if view3d {
+        match lang {
+            ShaderLang::Glsl => stub_render_fn(shader, "vec3 render2D", "vec3 render3D",
+                "vec3 render2D(vec2 frag, vec2 panelSize) { return vec3(0.0); }"),
+            ShaderLang::Wgsl => stub_render_fn(shader, "fn render2D", "fn render3D",
+                "fn render2D(frag: vec2<f32>, panelSize: vec2<f32>) -> vec3<f32> { return vec3<f32>(0.0); }"),
+        }
+    } else {
+        match lang {
+            ShaderLang::Glsl => stub_render_fn(shader, "vec3 render3D", "void main",
+                "vec3 render3D(vec2 frag, vec2 panelSize) { return vec3(0.0); }"),
+            ShaderLang::Wgsl => stub_render_fn(shader, "fn render3D", "@fragment",
+                "fn render3D(frag: vec2<f32>, panelSize: vec2<f32>) -> vec3<f32> { return vec3<f32>(0.0); }"),
+        }
+    })
+}
+
+/// Fragment Shader لـ WebGL2 (GLSL ES 3.0) بالمنظور التلقائي
+fn scene_glsl(scene: &Scene) -> Result<String, String> {
+    scene_shader(scene, ShaderLang::Glsl)
+}
+
+/// شيدر WebGPU كامل (WGSL: vertex + fragment) لنفس المشهد بالمنظور التلقائي
+fn scene_wgsl(scene: &Scene) -> Result<String, String> {
+    scene_shader(scene, ShaderLang::Wgsl)
+}
+
+/// استبدال جسم دالة عرض غير مستعملة بجسم فارغ داخل الشيدر المولّد.
+fn stub_render_fn(shader: String, start: &str, end: &str, stub: &str) -> String {
+    match (shader.find(start), shader.find(end)) {
+        (Some(a), Some(b)) if a < b =>
+            format!("{}{}\n{}", &shader[..a], stub, &shader[b..]),
+        _ => shader,
+    }
 }
 
 // ---------- PNG (std فقط: zlib بكتل مخزنة) ----------
@@ -1915,12 +2507,41 @@ fn write_png(cv: &Canvas, path: &str) -> Result<(), String> {
 // ============================== التشغيل ==============================
 
 fn run_source(src: &str) -> Result<Interp, String> {
+    run_source_params(src, &HashMap::new())
+}
+
+/// تشغيل بقيم خارجية من الواجهة: منزلقات وزمن لقطة PNG ومحاور (@axes=0/1).
+fn run_source_params(src: &str, overrides: &HashMap<String, f64>) -> Result<Interp, String> {
     let toks = lex(src)?;
     let mut parser = Parser { toks, pos: 0 };
     let stmts = parser.parse_program()?;
     let mut interp = Interp::new();
+    interp.overrides = overrides.clone();
+    if let Some(t) = overrides.get("زمن") {
+        interp.vars.insert("زمن".to_string(), Value::Num(*t));
+    }
+    if let Some(a) = overrides.get("@axes") {
+        interp.scene.show_axes = *a > 0.5;
+    }
+    if let Some(v) = overrides.get("@view") {
+        // 0 = 2D يدوي، 1 = 3D يدوي، سالب = تلقائي
+        if *v >= 0.0 { interp.scene.view_override = Some(*v > 0.5); }
+    }
     interp.run(&stmts)?;
     Ok(interp)
+}
+
+/// صيغة القيم الخارجية من JS: سطر لكل قيمة «الاسم=القيمة».
+fn parse_params(text: &str) -> HashMap<String, f64> {
+    let mut out = HashMap::new();
+    for line in text.lines() {
+        if let Some((name, value)) = line.split_once('=') {
+            if let Ok(v) = value.trim().parse::<f64>() {
+                out.insert(normalize(name.trim()), v);
+            }
+        }
+    }
+    out
 }
 
 fn main() {
@@ -2051,6 +2672,123 @@ mod tests {
         // دالة غير مدمجة في معادلة: خطأ واضح لا شيدر مكسور
         let it2 = eval_src("ارسم ص = دالة_مجهولة(س)\n");
         assert!(scene_glsl(&it2.scene).is_err());
+    }
+
+    #[test]
+    fn webgpu_wgsl_shader_generated_from_same_scene() {
+        // نفس مشهد WebGL2 لكن WGSL لـ WebGPU: اختيار تلقائي في الصفحة
+        let it = eval_src(
+            "ارسم ص = س² بلون أزرق\nارسم س² + ص² = ٢٥\nارسم ع = جا(س) × جتا(ص)\nارسم ر = ٢ + جا(٥θ)\nجسم = مكعب(٤) طرح كرة(٢٫٦)\nارسم جسم.دوّر(ع، ٣٠ درجة).لوّن(ذهبي)\n");
+        let sh = scene_wgsl(&it.scene).expect("شيدر WGSL");
+        assert!(sh.contains("@vertex") && sh.contains("@fragment"));
+        assert!(sh.contains("@group(0) @binding(0) var<uniform> u: Uniforms;"));
+        assert!(sh.contains("fn sceneSDF") && sh.contains("fn render2D") && sh.contains("fn render3D"));
+        assert!(sh.contains("sin(P.x)") && sh.contains("cos(P.y)"));
+        assert!(sh.contains("tpow(P.x, 2.0)"));
+        assert!(sh.contains("atan2(q.y, q.x)"));      // قطبية: atan2 في WGSL
+        assert!(sh.contains("select("));              // لا عامل ثلاثي في WGSL
+        assert!(!sh.contains("gl_FragCoord") && !sh.contains("#version"));
+        assert!(!sh.contains("vec3(") && !sh.contains("vec4(")); // vecN<f32> فقط
+        assert!(!sh.contains("fwidth")); // ممنوع خارج التدفق الموحّد في WGSL
+        // دالة غير مدمجة: نفس خطأ GLSL الواضح، فتسقط الصفحة لـ PNG
+        let it2 = eval_src("ارسم ص = دالة_مجهولة(س)\n");
+        assert!(scene_wgsl(&it2.scene).is_err());
+    }
+
+
+    #[test]
+    fn slider_statement_and_live_uniform() {
+        // منزلق أ في [-٥، ٥] = ١ خطوة ٠٫١ — تعريف وقيمة وUniform حي في الشيدرين
+        let it = eval_src("منزلق أ في [-٥، ٥] = ١ خطوة ٠٫١\nارسم ص = أ × س\nاطبع أ\n");
+        assert_eq!(it.output, vec!["1"]);
+        assert_eq!(it.scene.sliders.len(), 1);
+        let sl = &it.scene.sliders[0];
+        assert_eq!((sl.min, sl.max, sl.step, sl.value), (-5.0, 5.0, 0.1, 1.0));
+        assert!(scene_glsl(&it.scene).unwrap().contains("uSliders[0]"));
+        assert!(scene_wgsl(&it.scene).unwrap().contains("u.sliders[0][0]"));
+        assert!(scene_info_json(&it).contains("\"name\":\"ا\""));
+        // قيمة الواجهة تتغلب على الابتدائية وتُقصّ داخل الحدين (لقطة PNG)
+        let mut ov = HashMap::new();
+        ov.insert("ا".to_string(), 99.0);
+        let it2 = run_source_params(
+            "منزلق أ في [-٥، ٥] = ١\nاطبع أ\n", &ov).unwrap();
+        assert_eq!(it2.output, vec!["5"]);
+        // حدان مقلوبان: خطأ عربي واضح
+        let err = run_source("منزلق أ في [٥، -٥] = ١\n").err().unwrap();
+        assert!(err.contains("المنزلق"), "{}", err);
+    }
+
+    #[test]
+    fn time_variable_animates_equations_and_solids() {
+        // زمن في معادلة ومجسّم وتدوير: uTime/u.time لا قيمة مضمّنة
+        let it = eval_src(
+            "ارسم ص = جا(س + زمن)\nارسم كرة(٢ + جا(زمن))\nجسم = مكعب(٣)\nارسم جسم.دوّر(ع، زمن × ٣٠)\n");
+        assert!(scene_uses_time(&it.scene));
+        assert!(scene_info_json(&it).contains("\"usesTime\":true"));
+        let gl = scene_glsl(&it.scene).unwrap();
+        assert!(gl.contains("sin((P.x + uTime))"), "{}", gl);
+        assert!(gl.contains("length(p) - ((2.0 + sin(uTime)))"));
+        assert!(gl.contains("cos(((uTime * 30.0)))"));
+        let wg = scene_wgsl(&it.scene).unwrap();
+        assert!(wg.contains("sin(u.time)"));
+        assert!(wg.contains("cos(((u.time * 30.0)))"));
+        // بلا زمن: usesTime خطأ
+        let it2 = eval_src("ارسم ص = س²\n");
+        assert!(!scene_uses_time(&it2.scene));
+    }
+
+    #[test]
+    fn axes_grid_and_height_gradient_in_shaders() {
+        // سطح بلا لون: تدرج ارتفاع؛ ومحاور/شبكة قابلة للإطفاء بالـUniform
+        let it = eval_src("ارسم ع = جا(س) × جتا(ص)\n");
+        let gl = scene_glsl(&it.scene).unwrap();
+        assert!(gl.contains("heightColor(f)"));
+        assert!(gl.contains("uAxes > 0.5"));
+        let wg = scene_wgsl(&it.scene).unwrap();
+        assert!(wg.contains("heightColor(f)"));
+        assert!(wg.contains("u.axes > 0.5"));
+        assert!(wg.contains("sliders: array<vec4<f32>, 2>"));
+        // سطح بلون صريح: لا تدرج
+        let it2 = eval_src("ارسم ع = جا(س) بلون سماوي\n");
+        assert!(!scene_glsl(&it2.scene).unwrap().contains("heightColor(f)"));
+    }
+
+    #[test]
+    fn auto_view_2d_vs_3d() {
+        // منحنيات فقط => 2D؛ أي مجسّم/سطح/ضمنية ثلاثية => 3D؛ مختلط => 3D
+        for src in ["ارسم ص = س²\n", "ارسم س² + ص² = ٢٥\n",
+                    "ارسم ر = ٢ + جا(٥θ)\n", "اطبع ١\n"] {
+            let it = eval_src(src);
+            assert_eq!(scene_view(&it.scene), "2d", "{}", src);
+            assert!(scene_info_json(&it).contains("\"view\":\"2d\""));
+        }
+        for src in ["ارسم كرة(٢)\n", "ارسم ع = جا(س) × جتا(ص)\n",
+                    "ارسم س² + ص² + ع² = ٢٥\n",
+                    "ارسم ص = س²\nارسم مكعب(٣)\n"] {
+            let it = eval_src(src);
+            assert_eq!(scene_view(&it.scene), "3d", "{}", src);
+            assert!(scene_info_json(&it).contains("\"view\":\"3d\""));
+        }
+        // الشيدران فيهما مفتاح المنظور والتحريك/التقريب، بلا لوحتين منقسمتين
+        let it = eval_src("ارسم ص = س²\nارسم كرة(٢)\n");
+        let gl = scene_glsl(&it.scene).unwrap();
+        assert!(gl.contains("uniform float uView;") && gl.contains("uniform vec2 uPan;"));
+        assert!(gl.contains("uScale") && !gl.contains("uSplit"));
+        assert!(gl.contains("float curve0(vec2 q)"));   // منحنى كأنبوب في 3D
+        let wg = scene_wgsl(&it.scene).unwrap();
+        assert!(wg.contains("view: f32") && wg.contains("pan: vec2<f32>"));
+        assert!(wg.contains("fn curve0(q: vec2<f32>) -> f32"));
+        assert!(!wg.contains("split"));
+        // شيدر المنظور الواحد: جسم العرض الآخر فارغ فلا كلفة Raymarching في 2D
+        let gl2d = scene_shader_view(&it.scene, ShaderLang::Glsl, false).unwrap();
+        assert!(gl2d.contains("vec3 render3D(vec2 frag, vec2 panelSize) { return vec3(0.0); }"));
+        assert!(!gl2d.contains("for (int i = 0; i < 160; i++)"));
+        let wg3d = scene_shader_view(&it.scene, ShaderLang::Wgsl, true).unwrap();
+        assert!(wg3d.contains("fn render2D(frag: vec2<f32>, panelSize: vec2<f32>) -> vec3<f32> { return vec3<f32>(0.0); }"));
+        // تجاوز يدوي للقطة PNG عبر @view
+        let mut ov = HashMap::new(); ov.insert("@view".to_string(), 0.0);
+        let it2 = run_source_params("ارسم كرة(٢)\n", &ov).unwrap();
+        assert!(!scene_effective_3d(&it2.scene));
     }
 
     #[test]
