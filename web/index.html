@@ -761,7 +761,7 @@ function drawLabels() {
   const pow = Math.pow(10, Math.floor(Math.log10(rawStep)));
   const step = [1, 2, 5, 10].map(m => m * pow).find(v => v >= rawStep) || 10 * pow;
   const fmt = v => fmtAxis(v);
-  ctx.font = "bold 15px 'Noto Naskh Arabic', 'Segoe UI', Tahoma, sans-serif";
+  ctx.font = "bold 16px 'Noto Sans Arabic', 'Segoe UI', Tahoma, sans-serif";
   ctx.fillStyle = theme === "light" ? "#26324f" : "#c7d2f2";
   const x0 = panelX + panelW / 2 - cam.panX * k, y0 = h / 2 + cam.panY * k;  // موضع الأصل
   ctx.textAlign = "center";
@@ -791,7 +791,7 @@ function drawLabels() {
     ctx.moveTo(x0, 2); ctx.lineTo(x0 - 5, 12); ctx.lineTo(x0 + 5, 12);
     ctx.closePath(); ctx.fill();
   }
-  ctx.font = "bold 16px system-ui, sans-serif";
+  ctx.font = "bold 17px 'Noto Sans Arabic', 'Segoe UI', Tahoma, sans-serif";
   ctx.textAlign = "left";
   const latinAxes = displayMode() === "latin";
   ctx.fillText(latinAxes ? "x" : "س", w - 24, Math.min(h - 8, Math.max(20, y0 - 10)));
