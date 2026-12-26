@@ -4639,15 +4639,15 @@ impl Canvas {
     }
     /// عرض نص المحاور بوحدات بكسل وفق تقدم الحروف في الخط الحقيقي.
     fn digit_width(text: &str) -> i32 {
-        let scale = 0.030;
+        let scale = 0.015; // ~15px em كأرقام GeoGebra، لا 30px
         text.chars().map(|ch| AXIS_FONT.iter().find(|g| g.0 == ch)
             .map(|g| (g.1 as f64 * scale).ceil() as i32).unwrap_or(0)).sum()
     }
     /// أرقام تدريج PNG بمخططات Noto Sans Arabic Bold الحقيقية
     /// (١٢٣٤٥٦٧٨٩٠)، مملوءة بقاعدة اللف غير الصفري وتنعيم ٤×٤.
     fn digit(&mut self, x: i32, y: i32, text: &str, c: Rgb) {
-        let scale = 0.030;
-        let baseline = y as f64 + 19.0;
+        let scale = 0.015; // ~15px em كأرقام GeoGebra، لا 30px
+        let baseline = y as f64 + 10.0;
         let mut cx = x as f64;
         for ch in text.chars() {
             let Some(glyph) = AXIS_FONT.iter().find(|g| g.0 == ch) else { continue };
@@ -5114,7 +5114,7 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
                 let (x, _) = to_px(v, 0.0);
                 let t = fmt(v);
                 let tw = Canvas::digit_width(&t);
-                let ly = (y0 as i32 + 8).clamp(oy as i32 + 2, (oy + h) as i32 - 18);
+                let ly = (y0 as i32 + 5).clamp(oy as i32 + 2, (oy + h) as i32 - 13);
                 cv.digit((x as i32 - tw / 2).clamp(ox as i32 + 2, (ox + w) as i32 - tw - 2),
                          ly, &t, label_c);
             }
@@ -5127,13 +5127,13 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
                 let t = fmt(v);
                 let tw = Canvas::digit_width(&t);
                 let lx = (x0 as i32 + 8).clamp(ox as i32 + 2, (ox + w) as i32 - tw - 2);
-                cv.digit(lx, (y as i32 - 7).clamp(oy as i32 + 2, (oy + h) as i32 - 18),
+                cv.digit(lx, (y as i32 - 5).clamp(oy as i32 + 2, (oy + h) as i32 - 13),
                          &t, label_c);
             }
             v += major;
         }
-        cv.digit((x0 as i32 - 14).clamp(ox as i32 + 2, (ox + w) as i32 - 12),
-                 (y0 as i32 + 8).clamp(oy as i32 + 2, (oy + h) as i32 - 18),
+        cv.digit((x0 as i32 - 9).clamp(ox as i32 + 2, (ox + w) as i32 - 8),
+                 (y0 as i32 + 5).clamp(oy as i32 + 2, (oy + h) as i32 - 13),
                  if eastern { "٠" } else { "0" }, label_c);
     }
 }
@@ -7580,9 +7580,9 @@ fn scene_svg(scene: &Scene) -> Result<String, String> {
             svg.push_str(&format!(
                 "<line x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{x:.1}\" y2=\"{:.1}\" \
                  stroke=\"#444444\" stroke-width=\"1.6\"/>\n\
-                 <text x=\"{x:.1}\" y=\"{:.1}\" font-size=\"15\" fill=\"#333333\" \
+                 <text x=\"{x:.1}\" y=\"{:.1}\" font-size=\"12.5\" fill=\"#333333\" \
                  text-anchor=\"middle\">{}</text>\n",
-                axis_y - 6.0, axis_y + 6.0, axis_y + 22.0, label(tx)));
+                axis_y - 6.0, axis_y + 6.0, axis_y + 18.0, label(tx)));
         }
         tx += major;
     }
@@ -7593,22 +7593,22 @@ fn scene_svg(scene: &Scene) -> Result<String, String> {
             svg.push_str(&format!(
                 "<line x1=\"{:.1}\" y1=\"{y:.1}\" x2=\"{:.1}\" y2=\"{y:.1}\" \
                  stroke=\"#444444\" stroke-width=\"1.6\"/>\n\
-                 <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"15\" fill=\"#333333\" \
+                 <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"12.5\" fill=\"#333333\" \
                  text-anchor=\"middle\">{}</text>\n",
-                axis_x - 6.0, axis_x + 6.0, axis_x + 18.0, y + 5.0, label(ty)));
+                axis_x - 6.0, axis_x + 6.0, axis_x + 14.0, y + 4.0, label(ty)));
         }
         ty += major;
     }
     if axis_x >= 0.0 && axis_x <= size && axis_y >= 0.0 && axis_y <= size {
         svg.push_str(&format!(
-            "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"15\" fill=\"#333333\" \
+            "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"12.5\" fill=\"#333333\" \
              text-anchor=\"middle\">٠</text>\n",
-            axis_x - 14.0, axis_y + 20.0));
+            axis_x - 11.0, axis_y + 17.0));
     }
     svg.push_str(&format!(
-        "<text x=\"{:.0}\" y=\"{:.1}\" font-size=\"22\" font-weight=\"bold\" \
+        "<text x=\"{:.0}\" y=\"{:.1}\" font-size=\"16\" font-weight=\"bold\" \
          fill=\"#222222\">س</text>\n\
-         <text x=\"{:.1}\" y=\"26\" font-size=\"22\" font-weight=\"bold\" \
+         <text x=\"{:.1}\" y=\"26\" font-size=\"16\" font-weight=\"bold\" \
          fill=\"#222222\">ص</text>\n",
         size - 28.0, (axis_y - 12.0).clamp(24.0, size - 8.0),
         (axis_x + 12.0).clamp(8.0, size - 28.0)));
