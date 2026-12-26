@@ -5114,7 +5114,9 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
                 let (x, _) = to_px(v, 0.0);
                 let t = fmt(v);
                 let tw = Canvas::digit_width(&t);
-                let ly = (y0 as i32 + 5).clamp(oy as i32 + 2, (oy + h) as i32 - 13);
+                // فجوة واضحة تحت المحور وشرطته (كـGeoGebra): قمة الرقم
+                // أسفل نهاية الشرطة (+٥) بأربع بكسلات، لا لاصقة بالمحور
+                let ly = (y0 as i32 + 9).clamp(oy as i32 + 2, (oy + h) as i32 - 13);
                 cv.digit((x as i32 - tw / 2).clamp(ox as i32 + 2, (ox + w) as i32 - tw - 2),
                          ly, &t, label_c);
             }
@@ -5126,14 +5128,14 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
                 let (_, y) = to_px(0.0, v);
                 let t = fmt(v);
                 let tw = Canvas::digit_width(&t);
-                let lx = (x0 as i32 + 8).clamp(ox as i32 + 2, (ox + w) as i32 - tw - 2);
+                let lx = (x0 as i32 + 11).clamp(ox as i32 + 2, (ox + w) as i32 - tw - 2);
                 cv.digit(lx, (y as i32 - 5).clamp(oy as i32 + 2, (oy + h) as i32 - 13),
                          &t, label_c);
             }
             v += major;
         }
         cv.digit((x0 as i32 - 9).clamp(ox as i32 + 2, (ox + w) as i32 - 8),
-                 (y0 as i32 + 5).clamp(oy as i32 + 2, (oy + h) as i32 - 13),
+                 (y0 as i32 + 9).clamp(oy as i32 + 2, (oy + h) as i32 - 13),
                  if eastern { "٠" } else { "0" }, label_c);
     }
 }
@@ -6479,7 +6481,7 @@ uniform float uDist;
 uniform float uView;
 uniform float uAxes;
 uniform vec2 uPan;
-uniform float uScale;
+uniform vec2 uScale;
 uniform float uLight;
 uniform float uQuality;
 uniform float uSliders[8];
@@ -6623,7 +6625,7 @@ float niceStep(float raw) {{
     float m = raw / base;
     return base * (m <= 1.0 ? 1.0 : m <= 2.0 ? 2.0 : m <= 5.0 ? 5.0 : 10.0);
 }}
-float gridLine(vec2 q, float step, float dq) {{
+float gridLine(vec2 q, vec2 step, vec2 dq) {{
     vec2 g = abs(fract(q / step - 0.5) - 0.5) / (dq / step);
     return 1.0 - min(min(g.x, g.y), 1.0);
 }}
@@ -6692,11 +6694,11 @@ vec3 blendCurve(vec3 col, float f, vec3 c) {{
 }}
 vec3 render2D(vec2 frag, vec2 panelSize) {{
     vec2 q = (frag - panelSize * 0.5) / min(panelSize.x, panelSize.y) * uScale + uPan;
-    float dq = uScale / min(panelSize.x, panelSize.y);
+    vec2 dq = uScale / min(panelSize.x, panelSize.y);
     vec3 col = mix(vec3(0.063, 0.078, 0.137), vec3(0.980, 0.980, 0.969), uLight);
     if (uAxes > 0.5) {{
-        float major = niceStep(dq * 50.0);
-        float minor = major / 5.0;
+        vec2 major = vec2(niceStep(dq.x * 50.0), niceStep(dq.y * 50.0));
+        vec2 minor = major / 5.0;
         vec3 gridCol = mix(vec3(0.16, 0.20, 0.34), vec3(0.882, 0.894, 0.910), uLight);
         col = mix(col, gridCol, gridLine(q, minor, dq) * 0.35);
         col = mix(col, gridCol * 0.82, gridLine(q, major, dq) * 0.85);
@@ -6704,10 +6706,10 @@ vec3 render2D(vec2 frag, vec2 panelSize) {{
         float axis = 1.0 - min(min(ax.x, ax.y), 1.0);
         col = mix(col, mix(vec3(0.75), vec3(0.30), uLight), axis);
         // شرطات تدريج على المحورين عند كل خطوة رئيسية
-        float axisX = panelSize.x * 0.5 - uPan.x / dq;
-        float axisY = panelSize.y * 0.5 - uPan.y / dq;
-        float tickX = abs(fract(q.x / major + 0.5) - 0.5) * major / dq;
-        float tickY = abs(fract(q.y / major + 0.5) - 0.5) * major / dq;
+        float axisX = panelSize.x * 0.5 - uPan.x / dq.x;
+        float axisY = panelSize.y * 0.5 - uPan.y / dq.y;
+        float tickX = abs(fract(q.x / major.x + 0.5) - 0.5) * major.x / dq.x;
+        float tickY = abs(fract(q.y / major.y + 0.5) - 0.5) * major.y / dq.y;
         float ticks = max(
             (1.0 - smoothstep(0.8, 1.8, tickX)) * (1.0 - smoothstep(5.0, 7.0, abs(frag.y - axisY))),
             (1.0 - smoothstep(0.8, 1.8, tickY)) * (1.0 - smoothstep(5.0, 7.0, abs(frag.x - axisX))));
@@ -6800,7 +6802,7 @@ void main() {{
 struct Uniforms {{
     res: vec2<f32>, time: f32, yaw: f32, pitch: f32, dist: f32, view: f32, axes: f32,
     sliders: array<vec4<f32>, 2>,
-    pan: vec2<f32>, scale: f32, light: f32, quality: f32,
+    pan: vec2<f32>, scale: vec2<f32>, light: f32, quality: f32,
 }}
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
@@ -6957,7 +6959,7 @@ fn niceStep(raw: f32) -> f32 {{
     else if (m <= 5.0) {{ mult = 5.0; }}
     return base * mult;
 }}
-fn gridLine(q: vec2<f32>, step: f32, dq: f32) -> f32 {{
+fn gridLine(q: vec2<f32>, step: vec2<f32>, dq: vec2<f32>) -> f32 {{
     let g = abs(fract(q / step - vec2<f32>(0.5)) - vec2<f32>(0.5)) / (dq / step);
     return 1.0 - min(min(g.x, g.y), 1.0);
 }}
@@ -7031,7 +7033,7 @@ fn render2D(frag: vec2<f32>, panelSize: vec2<f32>) -> vec3<f32> {{
     let dq = u.scale / min(panelSize.x, panelSize.y);
     var col = mix(vec3<f32>(0.063, 0.078, 0.137), vec3<f32>(0.980, 0.980, 0.969), u.light);
     if (u.axes > 0.5) {{
-        let major = niceStep(dq * 50.0);
+        let major = vec2<f32>(niceStep(dq.x * 50.0), niceStep(dq.y * 50.0));
         let minor = major / 5.0;
         let gridCol = mix(vec3<f32>(0.16, 0.20, 0.34), vec3<f32>(0.882, 0.894, 0.910), u.light);
         col = mix(col, gridCol, gridLine(q, minor, dq) * 0.35);
@@ -7039,10 +7041,10 @@ fn render2D(frag: vec2<f32>, panelSize: vec2<f32>) -> vec3<f32> {{
         let ax = abs(q) / dq;
         let axis = 1.0 - min(min(ax.x, ax.y), 1.0);
         col = mix(col, mix(vec3<f32>(0.75), vec3<f32>(0.30), u.light), axis);
-        let axisX = panelSize.x * 0.5 - u.pan.x / dq;
-        let axisY = panelSize.y * 0.5 - u.pan.y / dq;
-        let tickX = abs(fract(q.x / major + 0.5) - 0.5) * major / dq;
-        let tickY = abs(fract(q.y / major + 0.5) - 0.5) * major / dq;
+        let axisX = panelSize.x * 0.5 - u.pan.x / dq.x;
+        let axisY = panelSize.y * 0.5 - u.pan.y / dq.y;
+        let tickX = abs(fract(q.x / major.x + 0.5) - 0.5) * major.x / dq.x;
+        let tickY = abs(fract(q.y / major.y + 0.5) - 0.5) * major.y / dq.y;
         let ticks = max(
             (1.0 - smoothstep(0.8, 1.8, tickX)) * (1.0 - smoothstep(5.0, 7.0, abs(frag.y - axisY))),
             (1.0 - smoothstep(0.8, 1.8, tickY)) * (1.0 - smoothstep(5.0, 7.0, abs(frag.x - axisX))));
@@ -7571,7 +7573,9 @@ fn scene_svg(scene: &Scene) -> Result<String, String> {
     let label = |v: f64| -> String {
         let raw = if (v - v.round()).abs() < 1e-9 { format!("{}", v.round() as i64) }
             else { format!("{v:.2}").trim_end_matches('0').trim_end_matches('.').to_string() };
-        if scene.axis_eastern { localize_digits(&raw, true).replace('-', "−") } else { raw }
+        // شرطة عادية لا U+2212: الأخيرة غير موجودة في خطوط عربية كثيرة
+        // فتظهر من خط بديل منخفضة عن منتصف الرقم
+        if scene.axis_eastern { localize_digits(&raw, true) } else { raw }
     };
     let mut tx = (x_lo / major).ceil() * major;
     while tx <= x_hi {
@@ -7582,7 +7586,7 @@ fn scene_svg(scene: &Scene) -> Result<String, String> {
                  stroke=\"#444444\" stroke-width=\"1.6\"/>\n\
                  <text x=\"{x:.1}\" y=\"{:.1}\" font-size=\"12.5\" fill=\"#333333\" \
                  text-anchor=\"middle\">{}</text>\n",
-                axis_y - 6.0, axis_y + 6.0, axis_y + 18.0, label(tx)));
+                axis_y - 6.0, axis_y + 6.0, axis_y + 21.0, label(tx)));
         }
         tx += major;
     }
@@ -7594,8 +7598,8 @@ fn scene_svg(scene: &Scene) -> Result<String, String> {
                 "<line x1=\"{:.1}\" y1=\"{y:.1}\" x2=\"{:.1}\" y2=\"{y:.1}\" \
                  stroke=\"#444444\" stroke-width=\"1.6\"/>\n\
                  <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"12.5\" fill=\"#333333\" \
-                 text-anchor=\"middle\">{}</text>\n",
-                axis_x - 6.0, axis_x + 6.0, axis_x + 14.0, y + 4.0, label(ty)));
+                 text-anchor=\"start\">{}</text>\n",
+                axis_x - 6.0, axis_x + 6.0, axis_x + 11.0, y + 4.0, label(ty)));
         }
         ty += major;
     }
@@ -7603,7 +7607,7 @@ fn scene_svg(scene: &Scene) -> Result<String, String> {
         svg.push_str(&format!(
             "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"12.5\" fill=\"#333333\" \
              text-anchor=\"middle\">٠</text>\n",
-            axis_x - 11.0, axis_y + 17.0));
+            axis_x - 11.0, axis_y + 20.0));
     }
     svg.push_str(&format!(
         "<text x=\"{:.0}\" y=\"{:.1}\" font-size=\"16\" font-weight=\"bold\" \
@@ -8503,6 +8507,24 @@ mod tests {
         let east = render_scene(&eval_src("ارسم ص = س²\n").scene).px;
         let west = render_scene(&it.scene).px;
         assert_ne!(east, west);
+        // السالب يقابل منتصف الرقم: مركز مخططه = نصف ارتفاع الرقم المشرقي
+        // (كان منخفضًا عند خط الأساس لأن U+2212 غير موجود في الخط)
+        let bbox = |ch: char| {
+            let g = AXIS_FONT.iter().find(|g| g.0 == ch).unwrap();
+            let ys: Vec<i16> = g.2.iter().flat_map(|c| c.iter().map(|p| p.1)).collect();
+            (*ys.iter().min().unwrap(), *ys.iter().max().unwrap())
+        };
+        let (d_lo, d_hi) = bbox('١');
+        for sign in ['−', '-'] {
+            let (s_lo, s_hi) = bbox(sign);
+            assert_eq!((s_lo + s_hi) / 2, (d_lo + d_hi) / 2,
+                       "مركز السالب لا يقابل منتصف الرقم");
+        }
+        // مقياس مستقل لكل محور في الشيدرين (سحب المحور كـGeoGebra)
+        let gl = scene_glsl(&eval_src("ارسم ص = س²\n").scene).unwrap();
+        let wg = scene_wgsl(&eval_src("ارسم ص = س²\n").scene).unwrap();
+        assert!(gl.contains("uniform vec2 uScale;"));
+        assert!(wg.contains("scale: vec2<f32>"));
     }
 
     #[test]
