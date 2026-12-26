@@ -528,8 +528,11 @@ for (const canvas of [glCanvas, wgpuCanvas]) {
     if (!drag) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (drag.mode2d) {
-      // تحريك مسطّح Pan بلا دوران: المحتوى يتبع المؤشر
-      const k = cam.scale / Math.min(canvas.clientWidth, canvas.clientHeight);
+      // تحريك مسطّح Pan بلا دوران: المحتوى يتبع المؤشر بمقياس اللوحة
+      // الفعلية (في المنقسم نصف العرض) حتى يطابق المؤشر النقطة تمامًا
+      const panelW = effectiveView() === "split"
+        ? canvas.clientWidth / 2 : canvas.clientWidth;
+      const k = cam.scale / Math.min(panelW, canvas.clientHeight);
       cam.panX -= dx * k;
       cam.panY += dy * k;
     } else {
@@ -546,8 +549,17 @@ for (const canvas of [glCanvas, wgpuCanvas]) {
     const rect = canvas.getBoundingClientRect();
     const mode2d = effectiveView() === "2d" ||
       (effectiveView() === "split" && e.clientX - rect.left > rect.width / 2);
-    if (mode2d)
+    if (mode2d) {
+      // تقريب حول المؤشر: النقطة الرياضية تحته تبقى تحته بعد التقريب
+      const panelW = effectiveView() === "split" ? rect.width / 2 : rect.width;
+      const cx = effectiveView() === "split" ? rect.width * 3 / 4 : rect.width / 2;
+      const px = e.clientX - rect.left - cx, py = e.clientY - rect.top - rect.height / 2;
+      const oldK = Math.min(panelW, rect.height) / cam.scale;
       cam.scale = Math.max(2, Math.min(40, cam.scale * (e.deltaY > 0 ? 1.1 : 0.9)));
+      const newK = Math.min(panelW, rect.height) / cam.scale;
+      cam.panX += px / oldK - px / newK;
+      cam.panY -= py / oldK - py / newK;
+    }
     else
       cam.dist = Math.max(5, Math.min(30, cam.dist * (e.deltaY > 0 ? 1.1 : 0.9)));
   }, { passive: false });
@@ -610,7 +622,8 @@ function frame(now) {
 // أرقام تدريج محوري س/ص في منظور 2D (طبقة DOM فوق اللوحة، تتبع التحريك والتقريب)
 function drawLabels() {
   const cv = $("labels"), canvas = activeCanvas();
-  if (effectiveView() !== "2d" || backend === "png" || !$("axes").checked) {
+  if ((effectiveView() !== "2d" && effectiveView() !== "split")
+      || backend === "png" || !$("axes").checked) {
     cv.style.display = "none"; return;
   }
   cv.style.display = "block";
@@ -623,17 +636,19 @@ function drawLabels() {
   const ctx = cv.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  const minDim = Math.min(w, h), k = minDim / cam.scale;   // بكسل لكل وحدة
+  const split = effectiveView() === "split";
+  const panelW = split ? w / 2 : w, panelX = split ? w / 2 : 0;
+  const minDim = Math.min(panelW, h), k = minDim / cam.scale;   // بكسل لكل وحدة
   const rawStep = 80 / k;                                   // خطوة لطيفة ~80px
   const pow = Math.pow(10, Math.floor(Math.log10(rawStep)));
   const step = [1, 2, 5, 10].map(m => m * pow).find(v => v >= rawStep) || 10 * pow;
   const fmt = v => (Math.round(v * 1000) / 1000).toLocaleString("ar-EG");
   ctx.font = "13px system-ui, sans-serif";
   ctx.fillStyle = theme === "light" ? "#26324f" : "#c7d2f2";
-  const x0 = w / 2 - cam.panX * k, y0 = h / 2 + cam.panY * k;  // موضع الأصل
+  const x0 = panelX + panelW / 2 - cam.panX * k, y0 = h / 2 + cam.panY * k;  // موضع الأصل
   ctx.textAlign = "center";
-  for (let v = Math.ceil((cam.panX - w / 2 / k) / step) * step;
-       v <= cam.panX + w / 2 / k; v += step) {
+  for (let v = Math.ceil((cam.panX - panelW / 2 / k) / step) * step;
+       v <= cam.panX + panelW / 2 / k; v += step) {
     if (Math.abs(v) < step / 2) continue;
     ctx.fillText(fmt(v), x0 + v * k, Math.min(h - 6, Math.max(16, y0 + 18)));
   }
@@ -641,11 +656,11 @@ function drawLabels() {
   for (let v = Math.ceil((cam.panY - h / 2 / k) / step) * step;
        v <= cam.panY + h / 2 / k; v += step) {
     if (Math.abs(v) < step / 2) continue;
-    ctx.fillText(fmt(v), Math.min(w - 34, Math.max(6, x0 + 8)), y0 - v * k + 4);
+    ctx.fillText(fmt(v), Math.min(w - 34, Math.max(panelX + 6, x0 + 8)), y0 - v * k + 4);
   }
   ctx.font = "bold 16px system-ui, sans-serif";
   ctx.fillText("س", w - 24, Math.min(h - 8, Math.max(20, y0 - 10)));
-  ctx.fillText("ص", Math.min(w - 24, Math.max(8, x0 + 10)), 22);
+  ctx.fillText("ص", Math.min(w - 24, Math.max(panelX + 8, x0 + 10)), 22);
 }
 $("spin").addEventListener("change", requestRender);
 addEventListener("resize", requestRender);
