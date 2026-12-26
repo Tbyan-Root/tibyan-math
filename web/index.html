@@ -1,0 +1,1204 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>تبيان — لغة عربية للرياضيات والمجسمات</title>
+<style>
+  :root { --bg:#101423; --panel:#171d33; --card:#0b0f1e; --border:#2b3557;
+          --text:#eef1f8; --muted:#aab4d4; --ghost:#232c4d; --accent:#d4a020;
+          --kw:#ffd97a; --num:#8fe3a8; --com:#7c87a8; --str:#f0a6c0; --err:#ff9d9d; }
+  /* وضع السبورة الذكية الفاتح: تباين عالٍ لإضاءة الفصل والبروجيكتور */
+  html[data-theme="light"] { --bg:#f4f6fb; --panel:#ffffff; --card:#ffffff;
+          --border:#b9c2d9; --text:#10182e; --muted:#3d4a6b; --ghost:#e3e9f7;
+          --kw:#8a5d00; --num:#0b6e2f; --com:#5a6a8a; --str:#a3135c; --err:#b00020; }
+  * { box-sizing: border-box; }
+  html, body { overflow-x: clip; }
+  body { font-family: system-ui, "Segoe UI", Tahoma, sans-serif; margin: 0; background: var(--bg); color: var(--text);
+         -webkit-text-size-adjust: 100%; }
+  /* الترويسة والمحتوى بعرض أقصى مريح على الشاشات العريضة جدًا، وبحواف آمنة على الموبايل */
+  header { padding: 14px max(20px, env(safe-area-inset-right)) 14px max(20px, env(safe-area-inset-left));
+           padding-inline: max(20px, calc((100vw - 1600px) / 2 + 14px));
+           background: var(--panel); display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; }
+  header > div { flex: 1 1 320px; min-width: 0; }
+  header h1 { margin: 0; font-size: clamp(20px, 2.2vw, 26px); }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: clamp(12.5px, 1.1vw, 14px); line-height: 1.7; }
+  /* تقسيم RTL: المحرر يمينًا والرسم يسارًا (ترتيب الشبكة في اتجاه RTL) */
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 14px;
+         padding: 14px max(14px, env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+         align-items:start; max-width: 1600px; margin-inline: auto; width: 100%; }
+  main > section { min-width: 0; }
+  .editor { position: relative; }
+  .editor textarea, .editor pre {
+             width: 100%; min-height: 340px; box-sizing: border-box; direction: rtl;
+             unicode-bidi: plaintext; text-align: right; margin: 0;
+             font: 17px/1.9 "Consolas", monospace;
+             border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+             white-space: pre-wrap; overflow-wrap: break-word; }
+  .editor pre { position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+             background: var(--card); color: var(--text); }
+  .editor textarea { position: relative; background: transparent; color: transparent;
+             caret-color: var(--accent); resize: vertical; }
+  .editor textarea::selection { background: rgba(212,160,32,.35); }
+  .tok-kw { color: var(--kw); font-weight: bold; }
+  .tok-num { color: var(--num); }
+  .tok-com { color: var(--com); font-style: italic; }
+  .tok-str { color: var(--str); }
+  .symbols { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .symbols button { margin: 0; padding: 4px 12px; font-size: 16px; background: var(--ghost);
+             color: var(--text); }
+  #sliders { margin-top: 10px; display: grid; gap: 8px; }
+  .slider-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px;
+             align-items: center; background: var(--card); border: 1px solid var(--border);
+             border-radius: 10px; padding: 8px 12px; }
+  .slider-row output { color: var(--num); font-variant-numeric: tabular-nums; min-width: 3em; }
+  .slider-row input[type=range] { width: 100%; accent-color: var(--accent); }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 4px; }
+  .tools button { margin: 0; }
+  button { margin-top: 10px; padding: 10px 22px; font-size: 15px; border: 0; border-radius: 8px;
+           background: var(--accent); color: #141414; cursor: pointer; font-weight: bold; }
+  button.ghost { background: var(--ghost); color: var(--text); }
+  select { background: var(--ghost); color: var(--text); border: 1px solid var(--border);
+           border-radius: 8px; padding: 4px 8px; font-size: 13.5px; }
+  #out { white-space: pre-wrap; background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+         padding: 10px 12px; min-height: 44px; margin-top: 10px; }
+  #out.err { color: var(--err); }
+  canvas.view { width: 100%; height: min(72vh, 640px); height: min(72dvh, 640px); min-height: 380px; display: block;
+        border-radius: 10px; border: 1px solid var(--border); background: var(--bg);
+        touch-action: none; cursor: grab; }
+  canvas.view:active { cursor: grabbing; }
+  #fallback { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: none; }
+  .bar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-top: 8px;
+         color: var(--muted); font-size: 13.5px; }
+  .bar label { cursor: pointer; }
+  #fps { color: var(--num); font-variant-numeric: tabular-nums; }
+  #backend { color: var(--kw); font-weight: bold; }
+  .viewwrap { position: relative; }
+  #labels { position: absolute; inset: 0; width: 100%; height: 100%;
+            pointer-events: none; display: none; }
+  .segmented { display: inline-flex; border: 1px solid var(--border);
+               border-radius: 8px; overflow: hidden; }
+  .segmented button { margin: 0; padding: 5px 14px; font-size: 13.5px;
+               background: var(--ghost); color: var(--text); border-radius: 0; }
+  .segmented button.active { background: var(--accent); color: #141414; }
+  button:disabled { opacity: .45; cursor: default; }
+  /* مرجع سريع: أوامر المنهج المصري، النقر يُدرج المثال في المحرر */
+  #quickref { margin-top: 12px; background: var(--card); border: 1px solid var(--border);
+              border-radius: 10px; padding: 10px 12px; }
+  #quickref summary { cursor: pointer; font-weight: bold; color: var(--kw); }
+  #quickref h3 { margin: 12px 0 6px; font-size: 14px; color: var(--muted); }
+  #quickref .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  #quickref button { margin: 0; padding: 5px 12px; font-size: 13.5px;
+                     background: var(--ghost); color: var(--text); font-weight: normal; }
+  label.disabled { opacity: .45; }
+
+  /* المرحلة 3: CodeMirror 6 + مؤشر إحداثيات + تبويبات موبايل */
+  #cm { display:none; border:1px solid var(--border); border-radius:10px; overflow:hidden; background:var(--card); }
+  #cm .cm-editor { min-height:340px; font:17px/1.9 "Consolas",monospace; }
+  #cm .cm-scroller { direction:rtl; unicode-bidi:plaintext; text-align:right; overflow:auto; }
+  #cm .cm-content { caret-color:var(--accent); padding:12px 4px; }
+  #cm .cm-gutters { background:var(--panel); color:var(--muted); border:0; }
+  #cm .cm-activeLine { background:rgba(212,160,32,.08); }
+  #cm .cm-error-line { background:rgba(255,60,60,.22) !important; }
+  #cm .tok-kw{color:var(--kw);font-weight:bold} #cm .tok-num{color:var(--num)}
+  #cm .tok-com{color:var(--com);font-style:italic} #cm .tok-str{color:var(--str)}
+  #coord { position:absolute; inset-inline-start:10px; bottom:10px; z-index:6; display:none;
+           background:var(--panel); color:var(--text); border:1px solid var(--border);
+           border-radius:8px; padding:4px 12px; font-size:14px; font-variant-numeric:tabular-nums;
+           pointer-events:none; }
+  #tabs { display:none; gap:6px; margin:0 0 8px; }
+  #tabs button { flex:1; margin:0; background:var(--ghost); color:var(--text); }
+  #tabs button.active { background:var(--accent); color:#141414; }
+
+  /* ===== التجاوب مع كل الشاشات: ديسكتوب / تابلت / موبايل ===== */
+  /* تابلت أفقي ولابتوب صغير: عمودان أضيق ولوحة أقصر قليلًا */
+  @media (max-width: 1180px) {
+    main { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 10px; padding: 10px; }
+    canvas.view { height: min(64vh, 560px); height: min(64dvh, 560px); min-height: 340px; }
+    .editor textarea, .editor pre { min-height: 300px; font-size: 16px; }
+  }
+  /* تابلت عمودي وموبايل: عمود واحد، اللوحة أولًا ولاصقة أعلى الشاشة
+     فيبقى الرسم ظاهرًا أثناء تحرير الكود وسحب المنزلقات أسفلها */
+  @media (max-width: 900px) {
+    main { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 10px; }
+    .view-pane { order: -1; position: sticky; top: 0; z-index: 5;
+                 background: var(--bg); padding: 6px 0 8px; }
+    #tabs { display:flex; }
+    body[data-tab="code"] .view-pane { display:none; }
+    body[data-tab="view"] .code-pane { display:none; }
+    .view-pane { position:static; }
+    canvas.view { height: clamp(250px, 40vh, 430px); height: clamp(250px, 40dvh, 430px); min-height: 0; }
+    #fallback { max-height: 40vh; max-height: 40dvh; object-fit: contain; }
+    .bar { gap: 6px 10px; font-size: 12.5px; margin-top: 6px; }
+    .bar select { max-width: 44vw; }
+    .segmented button { padding: 6px 12px; }
+    .editor textarea, .editor pre { min-height: 260px; }
+    #cm .cm-editor { min-height:260px; }
+    header { padding: 10px 14px; gap: 8px; }
+    header p { line-height: 1.6; }
+    #theme { flex: 0 0 auto; }
+  }
+  /* موبايل صغير: أدوات بعرض كامل وأزرار لمس مريحة، بلا تمرير أفقي */
+  @media (max-width: 560px) {
+    main { padding: 8px; gap: 8px; }
+    header { padding: 10px 12px; }
+    header > div { flex-basis: 100%; }
+    #theme { width: 100%; }
+    canvas.view { height: clamp(230px, 36vh, 340px); height: clamp(230px, 36dvh, 340px); }
+    .tools { gap: 6px; }
+    .tools label { display: flex; align-items: center; gap: 6px; flex: 1 1 100%; min-width: 0; }
+    .tools select { flex: 1; min-width: 0; }
+    #share { flex: 1 1 100%; }
+    .symbols { gap: 5px; }
+    .symbols button { flex: 1 0 auto; min-width: 42px; min-height: 42px; padding: 6px 8px; }
+    .editor textarea, .editor pre { min-height: 230px; font-size: 16px; padding: 10px; }
+    #run, #save, #export-stl, #export-svg { width: calc(50% - 4px); padding-inline: 6px; }
+    .slider-row { grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; padding: 8px 10px; }
+    .bar { font-size: 12px; }
+    .bar select { max-width: 52vw; }
+    #hint { flex-basis: 100%; }
+  }
+  @media (max-width: 360px) {
+    .symbols button { min-width: 38px; font-size: 15px; }
+    .segmented button { padding: 6px 9px; }
+    canvas.view { height: clamp(215px, 34vh, 300px); height: clamp(215px, 34dvh, 300px); }
+  }
+  /* موبايل أفقي (ارتفاع قصير): عمودان مضغوطان بدل عمود طويل */
+  @media (max-height: 500px) and (min-width: 560px) {
+    header { padding-block: 6px; }
+    header p { display: none; }
+    main { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); }
+    .view-pane { order: 0; position: static; padding: 0; }
+    canvas.view { height: calc(100vh - 150px); height: calc(100dvh - 150px); min-height: 200px; }
+    .editor textarea, .editor pre { min-height: 180px; }
+  }
+  /* أهداف لمس لا تقل عن 44px على الشاشات اللمسية، وخط 16px يمنع زوم iOS عند التركيز */
+  @media (pointer: coarse) {
+    button, select, .segmented button { min-height: 44px; }
+    select, .editor textarea { font-size: 16px; }
+    .bar label { padding-block: 6px; }
+    input[type=checkbox] { width: 20px; height: 20px; vertical-align: middle; }
+    .slider-row input[type=range] { height: 32px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+  <h1>تبيان</h1>
+  <p>لغة برمجة عربية لتعليم الرياضيات والعرض ثلاثي الأبعاد — رسم لحظي على كارت الشاشة بلا تثبيت:
+     <b>WebGPU</b> إن دعمه جهازك، وإلا <b>WebGL2</b>، وإلا صورة ثابتة احتياطية.
+     المنظور يتبدّل تلقائيًا: معادلات مسطّحة 2D بأرقام واضحة، ومجسّمات 3D للتدوير.</p>
+  </div>
+  <button id="theme" class="ghost" style="margin:0">الوضع الفاتح (سبورة ذكية)</button>
+</header>
+<main>
+  <div id="tabs" role="tablist"><button id="tabView" class="active">الرسم</button><button id="tabCode">الكود</button></div>
+  <section class="code-pane">
+    <div class="tools">
+      <label>مثال جاهز:
+        <select id="examples"><option value="">اختر درسًا…</option></select>
+      </label>
+      <button id="share" class="ghost">مشاركة الرابط</button>
+    </div>
+    <div class="symbols" id="symbols" aria-label="رموز رياضية"></div>
+    <div id="cm" aria-label="محرر كود تبيان"></div>
+    <div class="editor" id="fallbackEditor">
+    <pre id="highlight" aria-hidden="true"></pre>
+    <textarea id="src" spellcheck="false" dir="rtl"># تبيان — جرّب تعديل الأرقام، الرسم يتحدث لحظيًا
+# علامة = للإسناد، والمعادلة تُسبق بـ«ارسم» أو «معادلة»
+
+دالة حجم_الكرة(ر):
+    ارجع ٤/٣ × ط × ر³
+
+اطبع حجم_الكرة(٣)
+
+ارسم ص = س² بلون أزرق
+دائرة = معادلة س² + ص² = ٢٥
+ارسم دائرة بلون أحمر
+ارسم ع = جا(س) × جتا(ص) بلون سماوي
+
+جسم = مكعب(٤) طرح كرة(٢٫٦)
+ارسم جسم.دوّر(ع، ٣٠ درجة).لوّن(ذهبي)
+
+لكل ن في ١..٥:
+    ارسم كرة(٠٫٣٥) عند (ن × ١٫٦ - ٤، -٣٫٥، ٢٫٥) بلون أخضر
+
+منزلق أ في [-٢، ٢] = ١ خطوة ٠٫١
+ارسم ص = أ × جا(س) بلون برتقالي
+ارسم كرة(٠٫٥ + ٠٫٢ × جا(زمن)) عند (-٣، ٣، ٢) بلون وردي
+</textarea>
+    </div>
+    <div id="sliders"></div>
+    <button id="run">شغّل وارسم</button>
+    <button id="save" class="ghost">حفظ صورة</button>
+    <button id="export-stl" class="ghost" title="تصدير المجسمات للطباعة ثلاثية الأبعاد">تصدير STL</button>
+    <button id="export-svg" class="ghost" title="تصدير الرسم ثنائي الأبعاد للطباعة الورقية">تصدير SVG</button>
+    <div id="out">جارٍ تحميل محرك تبيان…</div>
+    <details id="quickref">
+      <summary>مرجع سريع — مصطلحات المنهج المصري (انقر للإدراج)</summary>
+      <div id="quickref-body"></div>
+    </details>
+  </section>
+  <section class="view-pane">
+    <!-- لوحتان لأن اللوحة الواحدة لا تقبل نوعي سياق: واحدة WebGPU وأخرى WebGL2 -->
+    <div class="viewwrap">
+      <canvas id="wgpu" class="view" style="display:none"></canvas>
+      <canvas id="gl" class="view" style="display:none"></canvas>
+      <img id="fallback" alt="ناتج رسم تبيان (احتياطي)">
+      <canvas id="labels" aria-hidden="true"></canvas>
+      <div id="coord" aria-live="off"></div>
+    </div>
+    <div class="bar">
+      <span id="backend">المحرك: …</span>
+      <label>الاختيار:
+        <select id="backendSel">
+          <option value="auto">تلقائي حسب الجهاز</option>
+          <option value="webgpu">WebGPU فقط</option>
+          <option value="webgl">WebGL2 فقط</option>
+          <option value="png">صورة ثابتة (PNG)</option>
+        </select>
+      </label>
+      <span id="fps">— إطار/ثانية</span>
+      <span class="segmented" role="group" aria-label="المنظور">
+        <button id="viewAuto" class="active">تلقائي</button><button id="view2d">2D</button><button id="view3d">3D</button><button id="viewSplit">منقسم</button>
+      </span>
+      <label id="spinLabel"><input type="checkbox" id="spin" checked> دوران تلقائي</label>
+      <label><input type="checkbox" id="axes" checked> المحاور والشبكة</label>
+      <button id="reset" class="ghost" style="margin:0;padding:4px 14px">إعادة العرض</button>
+      <span id="hint">اسحب للتدوير • عجلة الفأرة للتقريب</span>
+      <span id="gpu"></span>
+    </div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+// موبايل/لمس: حمل أخف افتراضيًا حتى لا يتجمد الجهاز (دوران مقفل، دقة أقل، ٣٠ إطارًا)
+const isMobile = matchMedia("(pointer: coarse)").matches &&
+  Math.min(screen.width, screen.height) < 900;
+if (params.has("still") || isMobile) $("spin").checked = false;
+const dprCap = () => Math.min(devicePixelRatio || 1, isMobile ? 1.25 : 2);
+// اختيار يدوي اختياري (?gpu=webgpu|webgl|png) — الافتراضي تلقائي حسب دعم الجهاز
+const forced = ["webgpu", "webgl", "png"].includes(params.get("gpu")) ? params.get("gpu") : null;
+$("backendSel").value = forced || "auto";
+$("backendSel").addEventListener("change", e => {
+  const p = new URLSearchParams(location.search);
+  if (e.target.value === "auto") p.delete("gpu"); else p.set("gpu", e.target.value);
+  location.search = p.toString();
+});
+// الوضع الفاتح للسبورة الذكية / الداكن — يُحفظ اختيار المستخدم، و?theme=light|dark يغلبه
+const themeParam = params.get("theme");
+let theme = ["light", "dark"].includes(themeParam) ? themeParam
+  : (localStorage.getItem("tibyan-theme") || "dark");
+function applyTheme() {
+  document.documentElement.dataset.theme = theme;
+  $("theme").textContent = theme === "light" ? "الوضع الداكن" : "الوضع الفاتح (سبورة ذكية)";
+}
+$("theme").addEventListener("click", () => {
+  theme = theme === "light" ? "dark" : "light";
+  localStorage.setItem("tibyan-theme", theme);
+  applyTheme();
+  requestRender();
+  if (backend === "png") run();
+});
+applyTheme();
+const lightUniform = () => theme === "light" ? 1 : 0;
+let wasm = null;
+let backend = "none";           // webgpu | webgl | png
+let backendNote = "";           // سبب السقوط لمحرك أدنى، يظهر للمستخدم
+const glCanvas = $("gl"), wgpuCanvas = $("wgpu");
+const activeCanvas = () => backend === "webgpu" ? wgpuCanvas : glCanvas;
+
+// المنظور ثلاثي الحالات من نواة Rust: 2d / 3d / split (منقسم 2D+3D)
+let viewMode = ["2d", "3d", "split"].includes(params.get("view")) ? params.get("view") : "auto";
+let autoView = "split";
+const effectiveView = () => viewMode === "auto" ? autoView : viewMode;
+const viewCode = () => effectiveView() === "split" ? 2 : effectiveView() === "3d" ? 1 : 0;
+function showView() {
+  const eff = effectiveView();
+  const names = { "2d": "2D", "3d": "3D", "split": "منقسم" };
+  $("viewAuto").textContent = "تلقائي (" + names[autoView] + ")";
+  for (const [id, mode] of [["viewAuto","auto"],["view2d","2d"],["view3d","3d"],["viewSplit","split"]])
+    $(id).classList.toggle("active", viewMode === mode);
+  $("spin").disabled = eff === "2d";
+  $("spinLabel").classList.toggle("disabled", eff === "2d");
+  $("hint").textContent = eff === "2d"
+    ? "اسحب للتحريك • عجلة الفأرة للتقريب • الدوران مقفل في 2D"
+    : eff === "split"
+    ? "منقسم: 2D يمينًا (تحريك) و3D يسارًا (تدوير) • العجلة للتقريب"
+    : "اسحب للتدوير المداري • عجلة الفأرة للتقريب";
+  $("labels").style.display = eff === "2d" && backend !== "png" ? "block" : "none";
+  requestRender();
+}
+for (const [id, mode] of [["viewAuto","auto"],["view2d","2d"],["view3d","3d"],["viewSplit","split"]])
+  $(id).addEventListener("click", () => {
+    viewMode = mode; showView();
+    run();   // شيدر المنظور الواحد يُعاد توليده للمنظور المختار
+  });
+function showBackend() {
+  const names = { webgpu: "WebGPU", webgl: "WebGL2", png: "صورة ثابتة (PNG)" };
+  $("backend").textContent = "المحرك: " + (names[backend] || "…") +
+    (forced ? " (اختيار يدوي)" : " (تلقائي)");
+  wgpuCanvas.style.display = backend === "webgpu" ? "block" : "none";
+  glCanvas.style.display = backend === "webgl" ? "block" : "none";
+  if (backend !== "png") $("fallback").style.display = "none";
+  showView();
+}
+
+// ---------- WebGPU ----------
+const gpu = { device: null, ctx: null, format: null, pipeline: null,
+              uniformBuf: null, bindGroup: null };
+async function initWebGPU() {
+  if (!navigator.gpu) throw new Error("المتصفح لا يدعم WebGPU");
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: isMobile ? "low-power" : "high-performance" });
+  if (!adapter) throw new Error("لا يوجد محوّل WebGPU متاح على هذا الجهاز");
+  const device = await adapter.requestDevice();
+  // الحجم النهائي قبل configure: تغيير حجم لوحة WebGPU بعدها يكسر SwapChain
+  // في بعض المتصفحات/البرامج الرسومية فيُفقد الجهاز
+  wgpuCanvas.style.display = "block";
+  const dpr = dprCap();
+  wgpuCanvas.width = Math.max(1, Math.round(wgpuCanvas.clientWidth * dpr));
+  wgpuCanvas.height = Math.max(1, Math.round(wgpuCanvas.clientHeight * dpr));
+  const ctx = wgpuCanvas.getContext("webgpu");
+  if (!ctx) throw new Error("تعذّر فتح سياق WebGPU على اللوحة");
+  gpu.format = navigator.gpu.getPreferredCanvasFormat();
+  ctx.configure({ device, format: gpu.format, alphaMode: "opaque" });
+  gpu.device = device; gpu.ctx = ctx;
+  gpu.uniformBuf = device.createBuffer({
+    size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const info = adapter.info || {};
+  $("gpu").textContent = [info.vendor, info.architecture, info.description]
+    .filter(Boolean).join(" ");
+  device.onuncapturederror = e => {
+    if (backend === "webgpu")
+      fallbackToWebGL("خطأ WebGPU أثناء الرسم: " + e.error.message + " — التحويل إلى WebGL2.");
+  };
+  device.lost.then(info => {
+    if (backend === "webgpu")
+      fallbackToWebGL("فُقد جهاز WebGPU (" + info.reason + ") — التحويل إلى WebGL2.");
+  });
+}
+let shaderToken = 0;
+async function setWgslShader(code) {
+  const token = ++shaderToken;
+  const module = gpu.device.createShaderModule({ code });
+  if (module.getCompilationInfo) {
+    const info = await module.getCompilationInfo();
+    const errors = info.messages.filter(m => m.type === "error");
+    if (errors.length)
+      throw new Error(errors.map(m => m.message).join("؛ "));
+  }
+  gpu.device.pushErrorScope("validation");
+  const pipeline = await gpu.device.createRenderPipelineAsync({
+    layout: "auto",
+    vertex: { module, entryPoint: "vs" },
+    fragment: { module, entryPoint: "fs", targets: [{ format: gpu.format }] },
+    primitive: { topology: "triangle-list" },
+  });
+  const err = await gpu.device.popErrorScope();
+  if (err) throw new Error(err.message);
+  if (token !== shaderToken) return;   // كود أحدث سبق هذا أثناء الترجمة
+  gpu.pipeline = pipeline;
+  gpu.bindGroup = gpu.device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: gpu.uniformBuf } }],
+  });
+}
+function drawWebGPU(now, w, h) {
+  if (!gpu.pipeline) return;
+  gpu.device.queue.writeBuffer(gpu.uniformBuf, 0, new Float32Array(
+    [w, h, elapsed(now), cam.yaw, cam.pitch, cam.dist,
+     viewCode(), $("axes").checked ? 1 : 0,
+     ...sliderUniforms(), cam.panX, cam.panY, cam.scale, lightUniform(), 0, 0, 0, 0]));
+  const encoder = gpu.device.createCommandEncoder();
+  const pass = encoder.beginRenderPass({ colorAttachments: [{
+    view: gpu.ctx.getCurrentTexture().createView(),
+    loadOp: "clear", storeOp: "store",
+    clearValue: { r: 0.06, g: 0.08, b: 0.14, a: 1 },
+  }]});
+  pass.setPipeline(gpu.pipeline);
+  pass.setBindGroup(0, gpu.bindGroup);
+  pass.draw(3);
+  pass.end();
+  gpu.device.queue.submit([encoder.finish()]);
+}
+
+// ---------- WebGL2 ----------
+let gl = null, program = null, uniforms = {};
+const VERT = `#version 300 es
+layout(location=0) in vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`;
+function initWebGL() {
+  if (gl) return true;
+  gl = glCanvas.getContext("webgl2", { antialias: !isMobile, preserveDrawingBuffer: true,
+    powerPreference: isMobile ? "low-power" : "high-performance" });
+  if (!gl) return false;
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const ext = gl.getExtension("WEBGL_debug_renderer_info");
+  if (ext && !$("gpu").textContent)
+    $("gpu").textContent = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+  return true;
+}
+function compileShader(type, src) {
+  const sh = gl.createShader(type);
+  gl.shaderSource(sh, src); gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS))
+    throw new Error(gl.getShaderInfoLog(sh));
+  return sh;
+}
+function setFragmentShader(fragSrc) {
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compileShader(gl.VERTEX_SHADER, VERT));
+  gl.attachShader(prog, compileShader(gl.FRAGMENT_SHADER, fragSrc));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS))
+    throw new Error(gl.getProgramInfoLog(prog));
+  if (program) gl.deleteProgram(program);
+  program = prog;
+  uniforms = {};
+  for (const n of ["uRes","uTime","uYaw","uPitch","uDist","uView","uAxes","uSliders","uPan","uScale","uLight"])
+    uniforms[n] = gl.getUniformLocation(prog, n);
+}
+function drawWebGL(now, w, h) {
+  if (!program) return;
+  gl.viewport(0, 0, w, h);
+  gl.useProgram(program);
+  gl.uniform2f(uniforms.uRes, w, h);
+  gl.uniform1f(uniforms.uTime, elapsed(now));
+  gl.uniform1f(uniforms.uAxes, $("axes").checked ? 1 : 0);
+  gl.uniform1fv(uniforms.uSliders, sliderUniforms());
+  gl.uniform1f(uniforms.uYaw, cam.yaw);
+  gl.uniform1f(uniforms.uPitch, cam.pitch);
+  gl.uniform1f(uniforms.uDist, cam.dist);
+  gl.uniform1f(uniforms.uView, viewCode());
+  gl.uniform2f(uniforms.uPan, cam.panX, cam.panY);
+  gl.uniform1f(uniforms.uScale, cam.scale);
+  gl.uniform1f(uniforms.uLight, lightUniform());
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// ---------- اختيار المحرك حسب دعم الجهاز، مع سقوط متدرج ----------
+async function initBackend() {
+  if (forced !== "webgl" && forced !== "png") {
+    try {
+      await initWebGPU();
+      backend = "webgpu";
+    } catch (e) {
+      backendNote = e.message + " — يُستخدم WebGL2 بدلًا منه.";
+    }
+  }
+  if (backend === "none" && forced !== "png" && initWebGL()) backend = "webgl";
+  if (backend === "none") {
+    backend = "png";
+    if (!backendNote) backendNote = forced === "png" ? "اختيار يدوي: عرض ثابت (PNG)." : "لا WebGPU ولا WebGL2 على هذا الجهاز — عرض ثابت.";
+  }
+  showBackend();
+}
+function fallbackToWebGL(reason) {
+  backendNote = reason;
+  backend = initWebGL() ? "webgl" : "png";
+  showBackend();
+  run();
+}
+
+// ---------- كاميرا تفاعلية (مشتركة بين المحركين) ----------
+const HOME = { yaw: 0.65, pitch: 0.43, dist: 12.7, panX: 0, panY: 0, scale: 13 };
+let cam = { ...HOME };
+$("reset").addEventListener("click", () => { cam = { ...HOME }; requestRender(); });
+let drag = null;
+for (const canvas of [glCanvas, wgpuCanvas]) {
+  canvas.addEventListener("pointerdown", e => {
+    // في المنقسم: النصف الأيمن 2D (تحريك) والأيسر 3D (تدوير)
+    const rect = canvas.getBoundingClientRect();
+    drag = { x: e.clientX, y: e.clientY,
+             mode2d: effectiveView() === "2d" ||
+               (effectiveView() === "split" && e.clientX - rect.left > rect.width / 2) };
+    canvas.setPointerCapture(e.pointerId);
+    interact();
+  });
+  canvas.addEventListener("pointermove", e => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (drag.mode2d) {
+      // تحريك مسطّح Pan بلا دوران: المحتوى يتبع المؤشر
+      const k = cam.scale / Math.min(canvas.clientWidth, canvas.clientHeight);
+      cam.panX -= dx * k;
+      cam.panY += dy * k;
+    } else {
+      cam.yaw -= dx * 0.008;
+      cam.pitch = Math.max(-1.35, Math.min(1.35, cam.pitch + dy * 0.008));
+    }
+    drag.x = e.clientX; drag.y = e.clientY;
+    interact();
+  });
+  canvas.addEventListener("pointerup", () => { drag = null; interact(); });
+  canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    interact();
+    const rect = canvas.getBoundingClientRect();
+    const mode2d = effectiveView() === "2d" ||
+      (effectiveView() === "split" && e.clientX - rect.left > rect.width / 2);
+    if (mode2d)
+      cam.scale = Math.max(2, Math.min(40, cam.scale * (e.deltaY > 0 ? 1.1 : 0.9)));
+    else
+      cam.dist = Math.max(5, Math.min(30, cam.dist * (e.deltaY > 0 ? 1.1 : 0.9)));
+  }, { passive: false });
+}
+
+// ---------- حلقة الرسم: عند الطلب + دقة ديناميكية ----------
+// رسم عند الطلب: لا إطارات عند سكون المشهد (بلا زمن/دوران/تفاعل) توفيرًا
+// لبطارية الأجهزة المدرسية. دقة ديناميكية: نصف الدقة أثناء التفاعل ثم كاملة.
+let needsRender = true;
+let usesTime = false;
+let interactingUntil = 0;
+function requestRender() { needsRender = true; }
+function interact() {
+  interactingUntil = performance.now() + 180;
+  requestRender();
+  clearTimeout(interact._t);
+  interact._t = setTimeout(requestRender, 200);   // إطار كامل الدقة بعد التوقف
+}
+const isInteracting = () => performance.now() < interactingUntil || !!drag;
+let frames = 0, fpsAt = performance.now(), lastT = performance.now();
+function renderFrame(now) {
+  const canvas = activeCanvas();
+  const dpr = dprCap() * (isInteracting() ? (isMobile ? 0.6 : 0.5) : 1);
+  const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+  const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w; canvas.height = h;
+    if (backend === "webgpu" && gpu.ctx)
+      gpu.ctx.configure({ device: gpu.device, format: gpu.format, alphaMode: "opaque" });
+  }
+  if (backend === "webgpu") drawWebGPU(now, w, h);
+  else if (backend === "webgl") drawWebGL(now, w, h);
+}
+let lastRenderAt = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (document.hidden) { lastT = now; return; }   // لا رسم والصفحة مخفية
+  const dt = Math.min((now - lastT) / 1000, 0.1); lastT = now;
+  const spinning = $("spin").checked && !drag && effectiveView() !== "2d";
+  if (spinning) cam.yaw += dt * 0.25;
+  const continuous = usesTime || spinning || isInteracting();
+  // على الموبايل: الرسم المستمر (زمن/دوران) بحد أقصى ٣٠ إطارًا/ثانية
+  const throttled = isMobile && continuous && !needsRender &&
+    now - lastRenderAt < 1000 / 30;
+  if (!throttled && (backend === "webgpu" || backend === "webgl") &&
+      (continuous || needsRender)) {
+    renderFrame(now);
+    lastRenderAt = now;
+    frames++;
+    needsRender = false;
+    drawLabels();
+  }
+  if (now - fpsAt >= 500) {
+    $("fps").textContent = frames
+      ? Math.round(frames * 1000 / (now - fpsAt)) + " إطار/ثانية"
+      : "ساكن (رسم عند الطلب)";
+    frames = 0; fpsAt = now;
+  }
+}
+// أرقام تدريج محوري س/ص في منظور 2D (طبقة DOM فوق اللوحة، تتبع التحريك والتقريب)
+function drawLabels() {
+  const cv = $("labels"), canvas = activeCanvas();
+  if (effectiveView() !== "2d" || backend === "png" || !$("axes").checked) {
+    cv.style.display = "none"; return;
+  }
+  cv.style.display = "block";
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  const dpr = dprCap();
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const minDim = Math.min(w, h), k = minDim / cam.scale;   // بكسل لكل وحدة
+  const rawStep = 80 / k;                                   // خطوة لطيفة ~80px
+  const pow = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const step = [1, 2, 5, 10].map(m => m * pow).find(v => v >= rawStep) || 10 * pow;
+  const fmt = v => (Math.round(v * 1000) / 1000).toLocaleString("ar-EG");
+  ctx.font = "13px system-ui, sans-serif";
+  ctx.fillStyle = theme === "light" ? "#26324f" : "#c7d2f2";
+  const x0 = w / 2 - cam.panX * k, y0 = h / 2 + cam.panY * k;  // موضع الأصل
+  ctx.textAlign = "center";
+  for (let v = Math.ceil((cam.panX - w / 2 / k) / step) * step;
+       v <= cam.panX + w / 2 / k; v += step) {
+    if (Math.abs(v) < step / 2) continue;
+    ctx.fillText(fmt(v), x0 + v * k, Math.min(h - 6, Math.max(16, y0 + 18)));
+  }
+  ctx.textAlign = "left";
+  for (let v = Math.ceil((cam.panY - h / 2 / k) / step) * step;
+       v <= cam.panY + h / 2 / k; v += step) {
+    if (Math.abs(v) < step / 2) continue;
+    ctx.fillText(fmt(v), Math.min(w - 34, Math.max(6, x0 + 8)), y0 - v * k + 4);
+  }
+  ctx.font = "bold 16px system-ui, sans-serif";
+  ctx.fillText("س", w - 24, Math.min(h - 8, Math.max(20, y0 - 10)));
+  ctx.fillText("ص", Math.min(w - 24, Math.max(8, x0 + 10)), 22);
+}
+$("spin").addEventListener("change", requestRender);
+addEventListener("resize", requestRender);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) requestRender();
+});
+requestAnimationFrame(frame);
+
+// ---------- زمن ومنزلقات تفاعلية ----------
+const startAt = performance.now();
+const elapsed = now => (now - startAt) / 1000;   // «زمن» بالثواني منذ فتح الصفحة
+let sliderDefs = [];                              // من tibyan_info
+const sliderValues = new Map();                   // الاسم -> القيمة الحالية
+function sliderUniforms() {
+  const out = new Array(8).fill(0);
+  sliderDefs.slice(0, 8).forEach((d, i) =>
+    out[i] = sliderValues.has(d.name) ? sliderValues.get(d.name) : d.value);
+  return out;
+}
+function paramsString() {
+  const lines = sliderDefs.map(d =>
+    d.name + "=" + (sliderValues.has(d.name) ? sliderValues.get(d.name) : d.value));
+  lines.push("زمن=" + elapsed(performance.now()));
+  lines.push("@axes=" + ($("axes").checked ? 1 : 0));
+  lines.push("@view=" + viewCode());
+  return lines.join("\n");
+}
+function buildSliders(defs) {
+  sliderDefs = defs;
+  const box = $("sliders");
+  box.innerHTML = "";
+  for (const d of defs) {
+    if (!sliderValues.has(d.name) ||
+        sliderValues.get(d.name) < d.min || sliderValues.get(d.name) > d.max)
+      sliderValues.set(d.name, d.value);
+    const row = document.createElement("div");
+    row.className = "slider-row";
+    const label = document.createElement("label");
+    label.textContent = "منزلق " + d.name;
+    const input = document.createElement("input");
+    input.type = "range"; input.min = d.min; input.max = d.max; input.step = d.step;
+    input.value = sliderValues.get(d.name);
+    input.setAttribute("aria-label", "منزلق " + d.name);
+    const out = document.createElement("output");
+    out.textContent = (+input.value).toLocaleString("ar-EG");
+    input.addEventListener("input", () => {
+      sliderValues.set(d.name, +input.value);
+      out.textContent = (+input.value).toLocaleString("ar-EG");
+      // GPU: القيمة Uniform حية فلا إعادة ترجمة؛ PNG: إعادة رسم اللقطة
+      if (backend === "png") { clearTimeout(debounce); debounce = setTimeout(run, 120); }
+      interact();
+      refreshOutput();
+    });
+    row.append(label, input, out);
+    box.append(row);
+  }
+}
+let outDebounce = null;
+function refreshOutput() {
+  clearTimeout(outDebounce);
+  outDebounce = setTimeout(() => {
+    if (!wasm) return;
+    const text = callParams(wasm.tibyan_run_params, $("src").value, paramsString());
+    if (!text.status) {
+      $("out").textContent = new TextDecoder().decode(text.data) +
+        (backendNote ? "\n" + backendNote : "");
+    }
+  }, isMobile ? 300 : 150);
+}
+$("axes").addEventListener("change", () => { requestRender(); if (backend === "png") run(); });
+
+// ---------- محرر عربي ملوّن وشريط رموز ----------
+const KEYWORDS = ["ارسم","معادلة","منزلق","خطوة","دالة","ارجع","اطبع","إذا","وإلا",
+  "لكل","في","طالما","بلون","عند","درجة","طرح","فرق","اتحاد","تقاطع","جا","جتا","ظا",
+  "جذر","لو","مطلق","كرة","كره","مكعب","أسطوانة","اسطوانه","مخروط","طورس","زمن","يساوي","صح","خطأ",
+  "درجات","راديان","الزوايا","بالدرجات","بالراديان","الأرقام","مشرقية","غربية",
+  "مساحة","محيط","حجم","مسافة","مماس","نهاية","مشتقة","متوسط","وسيط","منوال",
+  "محدد","معكوس","مرافق","حراري","طبوغرافي","بحري","منشور","هرم","سهم","مثلث",
+  "دائرة","مربع","مستطيل","عاملي","مميز","شفافية","مقطع","عند","من","إلى"];
+function highlight() {
+  const src = $("src").value;
+  const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const re = /(#[^\n]*)|("(?:[^"\\]|\\.)*"|«[^»]*»)|([٠-٩۰-۹0-9]+(?:[٫.][٠-٩۰-۹0-9]+)?)|([\p{L}_][\p{L}\p{N}_]*)/gu;
+  let html = "", last = 0, m;
+  while ((m = re.exec(src))) {
+    html += esc(src.slice(last, m.index));
+    const cls = m[1] ? "tok-com" : m[2] ? "tok-str" : m[3] ? "tok-num"
+      : KEYWORDS.includes(m[4]) ? "tok-kw" : "";
+    html += cls ? '<span class="' + cls + '">' + esc(m[0]) + "</span>" : esc(m[0]);
+    last = m.index + m[0].length;
+  }
+  html += esc(src.slice(last));
+  $("highlight").innerHTML = html + "\n";
+  syncScroll();
+}
+function syncScroll() {
+  const pre = $("highlight"), ta = $("src");
+  pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft;
+  pre.style.transform = "translate(" + ta.scrollLeft + "px," + (-ta.scrollTop) + "px)";
+}
+$("src").addEventListener("scroll", syncScroll);
+// مصدر الكود واحد (textarea) وCodeMirror مرآة له عند توفره
+window.__cm = null;
+function setCode(text) {
+  $("src").value = text;
+  if (window.__cm) window.__cm.set(text);
+  highlight();
+}
+window.__setCode = setCode;
+window.__markErrorLine = line => { if (window.__cm) window.__cm.error(line); };
+// تبويبات الموبايل: لوحة واحدة مرسومة في كل لحظة تخفيفًا على الهاتف
+document.body.dataset.tab = "view";
+for (const [id, tab] of [["tabView","view"],["tabCode","code"]])
+  $(id).addEventListener("click", () => {
+    document.body.dataset.tab = tab;
+    $("tabView").classList.toggle("active", tab === "view");
+    $("tabCode").classList.toggle("active", tab === "code");
+    if (tab === "view") requestRender();
+  });
+// مؤشر إحداثيات حي (س، ص) في منظور 2D والمنقسم
+for (const canvas of [glCanvas, wgpuCanvas]) {
+  const showCoord = e => {
+    const eff = effectiveView(), rect = canvas.getBoundingClientRect();
+    const px = e.clientX - rect.left, py = e.clientY - rect.top;
+    const in2d = eff === "2d" || (eff === "split" && px > rect.width / 2);
+    if (!in2d) { $("coord").style.display = "none"; return; }
+    const w = eff === "split" ? rect.width / 2 : rect.width;
+    const cx = eff === "split" ? rect.width * 3 / 4 : rect.width / 2;
+    const k = Math.min(w, rect.height) / cam.scale;
+    const x = cam.panX + (px - cx) / k, y = cam.panY - (py - rect.height / 2) / k;
+    const fmt = v => (Math.round(v * 100) / 100).toLocaleString("ar-EG");
+    $("coord").textContent = "(س، ص) = (" + fmt(x) + "، " + fmt(y) + ")";
+    $("coord").style.display = "block";
+  };
+  canvas.addEventListener("pointermove", showCoord);
+  canvas.addEventListener("pointerdown", showCoord);
+  canvas.addEventListener("pointerleave", () => $("coord").style.display = "none");
+}
+for (const sym of ["²","³","×","÷","ط","θ","≤","≥","≠","،",".."]) {
+  const b = document.createElement("button");
+  b.type = "button"; b.textContent = sym; b.title = "إدراج " + sym;
+  b.addEventListener("click", () => {
+    if (window.__cm) { window.__cm.insert(sym); return; }
+    const ta = $("src");
+    ta.setRangeText(sym, ta.selectionStart, ta.selectionEnd, "end");
+    ta.focus();
+    ta.dispatchEvent(new Event("input"));
+  });
+  $("symbols").append(b);
+}
+
+// ---------- مرجع سريع بمصطلحات المنهج المصري ----------
+const QUICKREF = {
+  "هندسة": [
+    ["مساحة ومحيط", "اطبع مساحة(مستطيل(٤، ٣))\nاطبع محيط(دائرة(٧))\n"],
+    ["حجم ومساحة سطحية", "اطبع حجم(كرة(٣))\nاطبع مساحة_سطحية(أسطوانة(٢، ٥))\n"],
+    ["مساحة جانبية وكلية", "اطبع مساحة_جانبية(أسطوانة(نق: ٣، ارتفاع: ٥))\nاطبع مساحة_كلية(مخروط(٣، ٤))\nاطبع مساحة_جانبية(متوازي_مستطيلات(٤، ٢، ٣))\n"],
+    ["فرق مجسمين", "ارسم متوازي_مستطيلات(طول: ٤، عرض: ٢، ارتفاع: ٣) فرق حلقة(٤، ١)\n"],
+    ["مثلث ومضلع منتظم", "ارسم مثلث((-٣، -٢)، (٣، -٢)، (٠، ٣)) بلون أخضر\nارسم مضلع_منتظم(٦، ٢) بلون أزرق\n"],
+    ["قطعة مستقيمة وشعاع", "ارسم قطعة_مستقيمة((-٣، -٢)، (٣، ٢)) بلون أحمر\nارسم شعاع((٠، ٠)، (١، ١)) بلون أزرق\n"],
+    ["منشور وهرم", "ارسم منشور(٦، ١٫٦، ٣).حرّك(-٣، ٠، ٠).لوّن(سماوي)\nارسم هرم(٤، ١٫٨، ٣).لوّن(ذهبي)\n"],
+    ["سهم وشفافية ومقطع", "ارسم سهم((٠، ٠، ٠)، (٢، ٢، ٣)) بلون أحمر\nارسم كرة(٢).شفافية(٠٫٤).حرّك(-٢٫٥، ٠، ٠)\nارسم مخروط(٢، ٣٫٥).مقطع(ع، ٠).حرّك(٢٫٥، ٠، ٠)\n"],
+  ],
+  "تفاضل وتكامل": [
+    ["المماس وميله", "د(س) = س²\nارسم ص = س² بلون أزرق\nارسم مماس(د، عند: ١) بلون أحمر\nاطبع ميل_المماس(د، عند: ١)\n"],
+    ["المساحة تحت المنحنى", "د(س) = س²\nارسم ص = س² بلون أزرق\nارسم مساحة_تحت_المنحنى(د، من: ٠، إلى: ٢).مستطيلات(٨) بلون برتقالي\n"],
+    ["نهاية ومشتقة", "د(س) = س²\nاطبع نهاية(د، عند: ٣)\nاطبع مشتقة(د، عند: ٣)\n"],
+  ],
+  "جبر": [
+    ["متجهات: قياسي واتجاهي", "اطبع ضرب_قياسي((١، ٢)، (٣، ٤))\nاطبع ضرب_اتجاهي((١، ٠، ٠)، (٠، ١، ٠))\nاطبع زاوية_بين((١، ٠)، (٠، ١))\n"],
+    ["مصفوفة ومحدد ومعكوس", "أ = [[١، ٢]، [٣، ٤]]\nاطبع محدد(أ)\nاطبع معكوس(أ)\nاطبع منقولة(أ)\n"],
+    ["عدد مركب ومستوى أرجاند", "ع١ = ٣ + ٤ت\nارسم ع١ بلون أحمر\nاطبع مقياس(ع١)\nاطبع مرافق(ع١)\nاطبع صورة_مثلثية(ع١)\n"],
+    ["القانون العام والمميز", "اطبع حل_معادلة_تربيعية(١، -٥، ٦)\nاطبع مميز(١، -٥، ٦)\nاطبع عاملي(٥)\n"],
+    ["متتالية حسابية وهندسية", "اطبع مجموع_متتالية_حسابية(٢، ٣، ١٠)\nاطبع مجموع_متتالية_هندسية(١، ٢، ٥)\n"],
+  ],
+  "إحصاء": [
+    ["وسط ووسيط ومنوال", "درجات = [٢، ٤، ٤، ٤، ٥، ٥، ٧، ٩]\nاطبع الوسط_الحسابي(درجات)\nاطبع وسيط(درجات)\nاطبع منوال(درجات)\nاطبع انحراف_معياري(درجات)\n"],
+    ["شكل انتشاري وخط الانحدار", "ارسم شكل_انتشاري([١، ٢، ٣، ٤، ٥]، [٢، ٤، ٥، ٤، ٦]) بلون أخضر\nارسم خط_الانحدار([١، ٢، ٣، ٤، ٥]، [٢، ٤، ٥، ٤، ٦]) بلون بنفسجي\n"],
+  ],
+  "ألوان علمية": [
+    ["حراري", "ارسم ع = جا(س) × جتا(ص) بلون حراري\n"],
+    ["طبوغرافي", "ارسم ع = جا(س) × جتا(ص) بلون طبوغرافي\n"],
+    ["بحري", "ارسم ع = جا(س) × جتا(ص) بلون بحري\n"],
+  ],
+  "مثلثات ولوغاريتمات": [
+    ["جا جتا ظا قا قتا ظتا", "الزوايا بالدرجات\nاطبع جا(٣٠)\nاطبع قا(٦٠)\nاطبع ظتا(٤٥)\n"],
+    ["لو ولو_هـ ومقياس", "اطبع لو(١٠٠)\nاطبع لو_هـ(ط)\nاطبع مقياس(-٣)\n"],
+  ],
+};
+for (const [cat, items] of Object.entries(QUICKREF)) {
+  const h = document.createElement("h3"); h.textContent = cat;
+  const chips = document.createElement("div"); chips.className = "chips";
+  for (const [label, code] of items) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = label;
+    b.addEventListener("click", () => {
+      setCode(code);
+      sliderValues.clear();
+      run();
+      $("src").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+    chips.append(b);
+  }
+  $("quickref-body").append(h, chips);
+}
+
+// ---------- أمثلة مدرسية جاهزة ----------
+const EXAMPLES = {
+  "المرحلة الإعدادية 2D": {
+    "الخط المستقيم والميل": "منزلق م في [-٣، ٣] = ١ خطوة ٠٫١\nمنزلق ب في [-٥، ٥] = ٠ خطوة ٠٫٥\nارسم ص = م × س + ب بلون أزرق\nاطبع م\n",
+    "الدائرة": "منزلق ر في [١، ٦] = ٣ خطوة ٠٫١\nارسم س² + ص² = ر² بلون أحمر\nاطبع ٢ × ط × ر\n",
+    "القطع المكافئ": "منزلق أ في [-٢، ٢] = ١ خطوة ٠٫١\nارسم ص = أ × س² بلون أزرق\n",
+  },
+  "المرحلة الثانوية 2D": {
+    "الدوال المثلثية": "منزلق أ في [٠٫٥، ٣] = ١ خطوة ٠٫١\nارسم ص = أ × جا(س) بلون أزرق\nارسم ص = جتا(س) بلون أحمر\n",
+    "الوردة القطبية": "منزلق ن في [١، ٨] = ٥ خطوة ١\nارسم ر = ٢ + جا(ن × θ) بلون بنفسجي\n",
+    "سطح الموجة (3D)": "ارسم ع = جا(س) × جتا(ص)\n",
+  },
+  "مجسمات ثلاثية الأبعاد": {
+    "مكعب مطروح منه كرة": "جسم = مكعب(٤) طرح كرة(٢٫٦)\nارسم جسم.دوّر(ع، ٣٠ درجة).لوّن(ذهبي)\n",
+    "أسطوانة ومخروط وطورس": "ارسم أسطوانة(١، ٤).حرّك(-٣، ٠، ٠).لوّن(سماوي)\nارسم مخروط(١٫٥، ٣).لوّن(برتقالي)\nارسم طورس(١٫٥، ٠٫٥).حرّك(٣، ٠، ٠).لوّن(وردي)\n",
+    "مسجد: قبة ومئذنة": "ارسم مكعب(٥، ٥، ٢).حرّك(٠، ٠، -١).لوّن(رملي)\nارسم كرة(٢).حرّك(٠، ٠، ١).لوّن(أخضر)\nارسم أسطوانة(٠٫٤، ٦).حرّك(٣٫٥، ٠، ١).لوّن(رملي)\nارسم مخروط(٠٫٧، ١٫٥).حرّك(٣٫٥، ٠، ٤٫٥).لوّن(أخضر)\n",
+  },
+  "حركة ومنزلقات": {
+    "كرة نابضة بالزمن": "ارسم كرة(٢ + جا(زمن)) بلون وردي\nارسم ص = جا(س + زمن) بلون أزرق\n",
+    "مكعب دوّار": "جسم = مكعب(٣) طرح كرة(١٫٨)\nارسم جسم.دوّر(ع، زمن × ٣٠).لوّن(ذهبي)\n",
+    "منحنى يتحرك بمنزلق": "منزلق أ في [-٥، ٥] = ١ خطوة ٠٫١\nارسم ص = جا(س + أ) بلون أزرق\nارسم ع = جا(س + أ) × جتا(ص)\n",
+  },
+  "هندسة (المرحلة الثانية)": {
+    "مثلث ومضلع ودائرة": "ارسم مثلث((-٣، -٢)، (٣، -٢)، (٠، ٣)) بلون أخضر\nارسم مضلع_منتظم(٦، ٢) بلون أزرق\nارسم دائرة((٠، ٠)، ٣) بلون أحمر\nاطبع مساحة(مثلث((-٣، -٢)، (٣، -٢)، (٠، ٣)))\n",
+    "منشور وهرم وسهم": "ارسم منشور(٦، ١٫٦، ٣).حرّك(-٣، ٠، ٠).لوّن(سماوي)\nارسم هرم(٤، ١٫٨، ٣).لوّن(ذهبي)\nارسم سهم((٠، ٠، ٠)، (٢، ٢، ٣)) بلون أحمر\nاطبع حجم(منشور(٦، ١٫٦، ٣))\n",
+    "مساحة جانبية وكلية وفرق": "اطبع مساحة_جانبية(أسطوانة(نق: ٣، ارتفاع: ٥))\nاطبع مساحة_كلية(مخروط(٣، ٤))\nارسم متوازي_مستطيلات(طول: ٤، عرض: ٢، ارتفاع: ٣) فرق حلقة(٤، ١)\n",
+    "شفافية ومقطع مخروط": "ارسم كرة(٢).شفافية(٠٫٤).حرّك(-٢٫٥، ٠، ٠)\nارسم مخروط(٢، ٣٫٥).مقطع(ع، ٠).حرّك(٢٫٥، ٠، ٠).لوّن(برتقالي)\n",
+  },
+  "تفاضل وتكامل (المرحلة الثانية)": {
+    "المماس عند نقطة": "د(س) = س²\nارسم ص = س² بلون أزرق\nارسم مماس(د، عند: ١) بلون أحمر\nاطبع ميل_المماس(د، عند: ١)\n",
+    "المساحة تحت المنحنى ومستطيلات ريمان": "د(س) = س²\nارسم ص = س² بلون أزرق\nارسم مساحة_تحت_المنحنى(د، من: ٠، إلى: ٢).مستطيلات(٨) بلون برتقالي\nاطبع مساحة_تحت_المنحنى(د، من: ٠، إلى: ٢)\n",
+  },
+  "جبر وإحصاء (المرحلة الثانية)": {
+    "عدد مركب على مستوى أرجاند": "ع١ = ٣ + ٤ت\nارسم ع١ بلون أحمر\nاطبع مقياس(ع١)\nاطبع مرافق(ع١)\nاطبع صورة_مثلثية(ع١)\n",
+    "مصفوفة ومحدد ومعكوس": "أ = [[١، ٢]، [٣، ٤]]\nاطبع محدد(أ)\nاطبع معكوس(أ)\nاطبع منقولة(أ)\nاطبع ضرب_قياسي((١، ٢)، (٣، ٤))\n",
+    "شكل انتشاري وخط الانحدار": "س_قيم = [١، ٢، ٣، ٤، ٥]\nص_قيم = [٢، ٤، ٥، ٤، ٦]\nارسم شكل_انتشاري(س_قيم، ص_قيم) بلون أخضر\nارسم خط_الانحدار(س_قيم، ص_قيم) بلون بنفسجي\nاطبع معامل_الارتباط(س_قيم، ص_قيم)\nاطبع الوسط_الحسابي(ص_قيم)\nاطبع انحراف_معياري(ص_قيم)\n",
+  },
+  "تصدير (المرحلة الرابعة)": {
+    "مجسّم للطباعة STL": "ارسم مكعب(٤) فرق كرة(٢٫٦)\n",
+    "رسم للطباعة SVG": "ارسم ص = س² بلون أزرق\nارسم س² + ص² = ٢٥ بلون أحمر\n",
+  },
+  "ألوان علمية (المرحلة الثانية)": {
+    "تدرج حراري": "ارسم ع = جا(س) × جتا(ص) بلون حراري\n",
+    "تدرج طبوغرافي": "ارسم ع = جا(س) × جتا(ص) بلون طبوغرافي\n",
+    "تدرج بحري": "ارسم ع = جا(س) × جتا(ص) بلون بحري\n",
+  },
+};
+for (const [cat, items] of Object.entries(EXAMPLES)) {
+  const group = document.createElement("optgroup");
+  group.label = cat;
+  for (const name of Object.keys(items)) {
+    const opt = document.createElement("option");
+    opt.value = cat + "|" + name; opt.textContent = name;
+    group.append(opt);
+  }
+  $("examples").append(group);
+}
+$("examples").addEventListener("change", e => {
+  if (!e.target.value) return;
+  const [cat, name] = e.target.value.split("|");
+  setCode(EXAMPLES[cat][name]);
+  sliderValues.clear();
+  run();
+});
+
+// ---------- مشاركة الدرس بالرابط (بلا خادم) ----------
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf)))
+  .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64url = t => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")),
+  c => c.charCodeAt(0));
+async function encodeCode(src) {
+  const raw = new TextEncoder().encode(src);
+  if (window.CompressionStream) {
+    const stream = new Blob([raw]).stream()
+      .pipeThrough(new CompressionStream("gzip"));
+    return "gz." + b64url(await new Response(stream).arrayBuffer());
+  }
+  return b64url(raw);
+}
+async function decodeCode(code) {
+  if (code.startsWith("gz.")) {
+    const stream = new Blob([unb64url(code.slice(3))]).stream()
+      .pipeThrough(new DecompressionStream("gzip"));
+    return new TextDecoder().decode(await new Response(stream).arrayBuffer());
+  }
+  try { return new TextDecoder().decode(unb64url(code)); }
+  catch { return decodeURIComponent(escape(atob(
+    code.replace(/-/g, "+").replace(/_/g, "/")))); }
+}
+async function loadFromHash() {
+  const m = location.hash.match(/#code=([A-Za-z0-9\-_.]+)/);
+  if (!m) return false;
+  try {
+    setCode(await decodeCode(m[1]));
+    sliderValues.clear();
+    return true;
+  } catch { return false; }
+}
+$("share").addEventListener("click", async () => {
+  history.replaceState(null, "", "#code=" + await encodeCode($("src").value));
+  try {
+    await navigator.clipboard.writeText(location.href);
+    $("out").textContent = "نُسخ رابط المشاركة المضغوط: افتحه في أي متصفح فيظهر الدرس نفسه.";
+  } catch {
+    $("out").textContent = "رابط المشاركة جاهز في شريط العنوان، انسخه يدويًا.";
+  }
+});
+addEventListener("hashchange", async () => { if (await loadFromHash()) run(); });
+
+// ---------- محرك تبيان (WASM) ----------
+async function load() {
+  await initBackend();
+  const res = await fetch("tibyan.wasm");
+  const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
+  wasm = instance.exports;
+  await loadFromHash();
+  highlight();
+  run();
+}
+function call(fn, src) {
+  const bytes = new TextEncoder().encode(src);
+  const ptr = wasm.tibyan_alloc(bytes.length);
+  new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+  const resPtr = fn(ptr, bytes.length);
+  wasm.tibyan_free(ptr, bytes.length);
+  const head = new DataView(wasm.memory.buffer, resPtr, 4);
+  const payloadLen = head.getUint32(0, true);
+  const payload = new Uint8Array(wasm.memory.buffer, resPtr + 4, payloadLen).slice();
+  wasm.tibyan_free_result(resPtr);
+  return { status: payload[0], data: payload.slice(1) };
+}
+function callView(fn, src, code) {
+  const bytes = new TextEncoder().encode(src);
+  const ptr = wasm.tibyan_alloc(bytes.length);
+  new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+  const resPtr = fn(ptr, bytes.length, code);
+  wasm.tibyan_free(ptr, bytes.length);
+  const head = new DataView(wasm.memory.buffer, resPtr, 4);
+  const payloadLen = head.getUint32(0, true);
+  const payload = new Uint8Array(wasm.memory.buffer, resPtr + 4, payloadLen).slice();
+  wasm.tibyan_free_result(resPtr);
+  return { status: payload[0], data: payload.slice(1) };
+}
+function callParams(fn, src, params) {
+  const enc = new TextEncoder();
+  const bytes = enc.encode(src), pbytes = enc.encode(params);
+  const ptr = wasm.tibyan_alloc(bytes.length);
+  new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+  const pptr = wasm.tibyan_alloc(pbytes.length);
+  new Uint8Array(wasm.memory.buffer, pptr, pbytes.length).set(pbytes);
+  const resPtr = fn(ptr, bytes.length, pptr, pbytes.length);
+  wasm.tibyan_free(ptr, bytes.length);
+  wasm.tibyan_free(pptr, pbytes.length);
+  const head = new DataView(wasm.memory.buffer, resPtr, 4);
+  const payloadLen = head.getUint32(0, true);
+  const payload = new Uint8Array(wasm.memory.buffer, resPtr + 4, payloadLen).slice();
+  wasm.tibyan_free_result(resPtr);
+  return { status: payload[0], data: payload.slice(1) };
+}
+function showFallback(src, note) {
+  const png = callParams(wasm.tibyan_render_png_params, src, paramsString());
+  if (!png.status) {
+    $("fallback").src = URL.createObjectURL(new Blob([png.data], { type: "image/png" }));
+    $("fallback").style.display = "block";
+    glCanvas.style.display = "none";
+    wgpuCanvas.style.display = "none";
+  }
+  if (note) { $("out").textContent += "\n" + note; }
+}
+async function run() {
+  if (!wasm) return;
+  const src = $("src").value;
+  const out = $("out");
+  const info = call(wasm.tibyan_info, src);
+  if (!info.status) {
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(info.data));
+      buildSliders(parsed.sliders || []);
+      usesTime = !!parsed.usesTime;
+      if (parsed.view) { autoView = parsed.view; showView(); }
+    } catch { buildSliders([]); }
+  }
+  const text = callParams(wasm.tibyan_run_params, src, paramsString());
+  out.textContent = new TextDecoder().decode(text.data);
+  out.className = text.status ? "err" : "";
+  const errLine = text.status
+    ? (out.textContent.match(/السطر\s*([0-9٠-٩]+)/) || [])[1] : null;
+  window.__markErrorLine(errLine
+    ? +errLine.replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d)) : 0);
+  if (backendNote) out.textContent += "\n" + backendNote;
+  if (text.status) return;
+  if (backend === "png") { showFallback(src); return; }
+  if (backend === "webgpu") {
+    const sh = callView(wasm.tibyan_wgsl_view, src, viewCode());
+    if (sh.status) {
+      showFallback(src, "تعذّر الرسم على GPU: " + new TextDecoder().decode(sh.data) + " — عرض احتياطي ثابت.");
+      return;
+    }
+    try {
+      await setWgslShader(new TextDecoder().decode(sh.data));
+      showBackend();
+      requestRender();
+    } catch (e) {
+      fallbackToWebGL("تعذّر ترجمة شيدر WebGPU: " + e.message + " — التحويل إلى WebGL2.");
+    }
+    return;
+  }
+  // WebGL2
+  const sh = callView(wasm.tibyan_glsl_view, src, viewCode());
+  if (sh.status) {
+    showFallback(src, "تعذّر الرسم على GPU: " + new TextDecoder().decode(sh.data) + " — عرض احتياطي ثابت.");
+    return;
+  }
+  try {
+    setFragmentShader(new TextDecoder().decode(sh.data));
+    showBackend();
+    requestRender();
+  } catch (e) {
+    backend = "png"; showBackend();
+    showFallback(src, "خطأ ترجمة الشيدر: " + e.message);
+  }
+}
+$("run").addEventListener("click", run);
+let debounce = null;
+let highlightQueued = false;
+$("src").addEventListener("input", () => {
+  if (!highlightQueued) {
+    highlightQueued = true;
+    requestAnimationFrame(() => { highlightQueued = false; highlight(); });
+  }
+  clearTimeout(debounce);
+  debounce = setTimeout(run, isMobile ? 650 : 350);   // إعادة رسم أثناء الكتابة
+});
+$("save").addEventListener("click", () => {
+  const download = url => {
+    const a = document.createElement("a");
+    a.href = url; a.download = "تبيان.png"; a.click();
+  };
+  if ($("fallback").style.display === "block") { download($("fallback").src); return; }
+  renderFrame(performance.now());   // إطار طازج قبل الحفظ (مهم لـ WebGPU)
+  activeCanvas().toBlob(b => download(URL.createObjectURL(b)));
+});
+// تصدير ملموس: STL للطباعة ثلاثية الأبعاد وSVG لأوراق الامتحانات
+function exportFile(fn, filename, type) {
+  if (!wasm || !fn) return;
+  const res = callParams(fn, $("src").value, paramsString());
+  if (res.status) {
+    $("out").textContent = new TextDecoder().decode(res.data);
+    $("out").className = "err";
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([res.data], { type }));
+  a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+$("export-stl").addEventListener("click", () =>
+  exportFile(wasm.tibyan_export_stl_params, "تبيان.stl", "model/stl"));
+$("export-svg").addEventListener("click", () =>
+  exportFile(wasm.tibyan_export_svg_params, "تبيان.svg", "image/svg+xml"));
+highlight();
+load().catch(e => { $("out").textContent = "تعذّر تحميل المحرك: " + e; });
+</script>
+
+<script type="importmap">
+{"imports":{
+ "codemirror":"https://esm.sh/codemirror@6.0.2?deps=@codemirror/state@6.5.2,@codemirror/view@6.36.8,@codemirror/commands@6.8.1",
+ "@codemirror/state":"https://esm.sh/@codemirror/state@6.5.2",
+ "@codemirror/view":"https://esm.sh/@codemirror/view@6.36.8?deps=@codemirror/state@6.5.2",
+ "@codemirror/commands":"https://esm.sh/@codemirror/commands@6.8.1?deps=@codemirror/state@6.5.2,@codemirror/view@6.36.8"}}
+</script>
+<script type="module">
+// CodeMirror 6 في طبقة الويب فقط؛ إن تعذّر تحميله (بلا إنترنت) يبقى المحرر الاحتياطي
+try {
+  const [{ EditorView, basicSetup }, { EditorState, StateEffect, StateField },
+         { Decoration, ViewPlugin, keymap }, { indentWithTab }] =
+    await Promise.all([import("codemirror"), import("@codemirror/state"),
+                       import("@codemirror/view"), import("@codemirror/commands")]);
+  const ta = document.getElementById("src");
+  const setError = StateEffect.define();
+  const errorField = StateField.define({
+    create: () => Decoration.none,
+    update(deco, tr) {
+      deco = deco.map(tr.changes);
+      for (const e of tr.effects) if (e.is(setError)) {
+        deco = e.value > 0 && e.value <= tr.state.doc.lines
+          ? Decoration.set([Decoration.line({ class: "cm-error-line" })
+              .range(tr.state.doc.line(e.value).from)])
+          : Decoration.none;
+      }
+      return deco;
+    },
+    provide: f => EditorView.decorations.from(f),
+  });
+  const KW = new Set(document.querySelector("#symbols") ? [] : []);
+  const keywords = ["ارسم","معادلة","منزلق","خطوة","دالة","ارجع","اطبع","إذا","وإلا","لكل","في","طالما","بلون","عند","درجة","طرح","فرق","اتحاد","تقاطع","جا","جتا","ظا","قا","قتا","ظتا","جذر","لو","مقياس","كرة","مكعب","متوازي_مستطيلات","أسطوانة","مخروط","حلقة","مستوى","زمن","يساوي","مساحة","محيط","حجم","مساحة_جانبية","مساحة_كلية","مساحة_سطحية","مماس","نهاية","مشتقة","متوسط","وسط_حسابي","وسيط","منوال","محدد","معكوس","منشور","هرم","سهم","مثلث","دائرة","شفافية","مقطع"];
+  const highlightPlugin = ViewPlugin.fromClass(class {
+    constructor(view) { this.decorations = this.build(view); }
+    update(u) { if (u.docChanged || u.viewportChanged) this.decorations = this.build(u.view); }
+    build(view) {
+      const out = [], re = /(#[^\n]*)|("(?:[^"\\]|\\.)*"|«[^»]*»)|([٠-٩0-9]+(?:[٫.][٠-٩0-9]+)?)|([\p{L}_][\p{L}\p{N}_]*)/gu;
+      for (const { from, to } of view.visibleRanges) {
+        const text = view.state.doc.sliceString(from, to); let m;
+        while ((m = re.exec(text))) {
+          const cls = m[1] ? "tok-com" : m[2] ? "tok-str" : m[3] ? "tok-num"
+            : keywords.includes(m[4]) ? "tok-kw" : "";
+          if (cls) out.push(Decoration.mark({ class: cls })
+            .range(from + m.index, from + m.index + m[0].length));
+        }
+      }
+      return Decoration.set(out);
+    }
+  }, { decorations: v => v.decorations });
+  let syncing = false;
+  const view = new EditorView({
+    parent: document.getElementById("cm"),
+    state: EditorState.create({
+      doc: ta.value,
+      extensions: [
+        basicSetup, errorField, highlightPlugin,
+        keymap.of([indentWithTab]),
+        EditorState.tabSize.of(4),
+        EditorView.contentAttributes.of({ dir: "rtl", "aria-label": "محرر كود تبيان" }),
+        EditorView.updateListener.of(u => {
+          if (u.docChanged && !syncing) {
+            ta.value = u.state.doc.toString();
+            ta.dispatchEvent(new Event("input"));
+          }
+        }),
+      ],
+    }),
+  });
+  window.__cm = {
+    set(text) { syncing = true;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+      syncing = false; },
+    insert(text) { const r = view.state.selection.main;
+      view.dispatch({ changes: { from: r.from, to: r.to, insert: text },
+                      selection: { anchor: r.from + text.length } });
+      view.focus(); },
+    error(line) { view.dispatch({ effects: setError.of(line || 0) }); },
+  };
+  document.getElementById("cm").style.display = "block";
+  document.getElementById("fallbackEditor").style.display = "none";
+} catch (e) {
+  console.warn("CodeMirror غير متاح، يُستخدم المحرر الاحتياطي:", e);
+}
+</script>
+</body>
+</html>
