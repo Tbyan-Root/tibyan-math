@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>تبيان — لغة عربية للرياضيات والمجسمات</title>
+<meta name="description" content="تبيان: لغة رياضية عربية تعمل في المتصفح وأوفلاين (PWA) — دفتر رياضي حي وعرض RTL للكسور والجذور والمصفوفات.">
+<meta name="theme-color" content="#101423">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23101423'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle' fill='%23d4a020'%3E%D8%AA%3C/text%3E%3C/svg%3E">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="تبيان">
 <style>
   :root { --bg:#101423; --panel:#171d33; --card:#0b0f1e; --border:#2b3557;
           --text:#eef1f8; --muted:#aab4d4; --ghost:#232c4d; --accent:#d4a020;
@@ -110,6 +118,39 @@
   #tabs button { flex:1; margin:0; background:var(--ghost); color:var(--text); }
   #tabs button.active { background:var(--accent); color:#141414; }
 
+  /* دفتر رياضي حي (1.1) + عرض RTL خفيف HTML/CSS بلا CDN (1.2) */
+  #mathPane { margin-top: 10px; background: var(--card); border: 1px solid var(--border);
+              border-radius: 10px; padding: 10px 12px; }
+  #mathPane h2 { margin: 0 0 4px; font-size: 15px; color: var(--kw); }
+  #mathPane .math-note, #examplesNote { color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+  #examplesNote { flex-basis: 100%; }
+  .math-row { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center;
+              padding: 5px 0; border-top: 1px dashed var(--border); line-height: 1.9; }
+  .math-row:first-child { border-top: 0; }
+  .math-lineno { color: var(--muted); font-size: 12px; min-width: 2em; text-align: center;
+                 font-variant-numeric: tabular-nums; }
+  .math-expr { font-size: 17px; unicode-bidi: isolate; }
+  .math-result { color: var(--num); font-size: 17px; unicode-bidi: isolate; }
+  .math-kw { color: var(--kw); font-weight: bold; font-size: 14px; }
+  .math-com { color: var(--com); font-style: italic; font-size: 13.5px; }
+  .math-op { padding-inline: 3px; }
+  .math-frac { display: inline-flex; flex-direction: column; vertical-align: middle;
+               text-align: center; margin-inline: 3px; line-height: 1.35; }
+  .math-frac .math-num { border-bottom: 1.6px solid currentColor; padding: 0 6px; }
+  .math-frac .math-den { padding: 0 6px; }
+  .math-sqrt { display: inline-flex; align-items: stretch; vertical-align: middle; margin-inline: 2px; }
+  .math-radical { font-size: 1.15em; line-height: 1; align-self: center; }
+  [dir="rtl"] .math-radical { transform: scaleX(-1); } /* علامة الجذر معكوسة عربيًا */
+  .math-radicand { border-top: 1.6px solid currentColor; padding: 1px 5px 0; }
+  .math-sup { font-size: .68em; line-height: 0; }
+  .math-sub { font-size: .68em; line-height: 0; }
+  .math-matrix { display: inline-block; vertical-align: middle; margin-inline: 3px;
+                 border-left: 2.2px solid currentColor; border-right: 2.2px solid currentColor;
+                 border-radius: 7px; padding: 2px 7px; }
+  .math-matrix table { border-collapse: collapse; }
+  .math-matrix td { padding: 1px 7px; text-align: center; line-height: 1.5; }
+  #pwaStatus { color: var(--muted); font-size: 12.5px; }
+
   /* ===== التجاوب مع كل الشاشات: ديسكتوب / تابلت / موبايل ===== */
   /* تابلت أفقي ولابتوب صغير: عمودان أضيق ولوحة أقصر قليلًا */
   @media (max-width: 1180px) {
@@ -200,6 +241,15 @@
         <select id="examples"><option value="">اختر درسًا…</option></select>
       </label>
       <button id="share" class="ghost">مشاركة الرابط</button>
+      <label>نمط العرض:
+        <select id="displayMode" aria-label="نمط عرض الأرقام والرموز">
+          <option value="hindi" selected>عربي هندي ٠١٢٣ (س، ص)</option>
+          <option value="modern">عربي حديث 0123 (س، ص)</option>
+          <option value="latin">جامعي لاتيني 0123 (x, y)</option>
+        </select>
+      </label>
+      <div id="examplesNote">مكتبة الأمثلة: دروس جاهزة من قائمة «مثال جاهز» أعلاه (إعدادي/ثانوي/جامعي)،
+        وملفات <bdi>examples/*.tbn</bdi> في مستودع المشروع للتشغيل المحلي — ملفات المستودع لا تُحمَّل من صفحة الويب.</div>
     </div>
     <div class="symbols" id="symbols" aria-label="رموز رياضية"></div>
     <div id="cm" aria-label="محرر كود تبيان"></div>
@@ -239,6 +289,13 @@
     </select>
     <button id="export-svg" class="ghost" title="تصدير الرسم ثنائي الأبعاد للطباعة الورقية">تصدير SVG</button>
     <div id="out">جارٍ تحميل محرك تبيان…</div>
+    <section id="mathPane" aria-label="الدفتر الرياضي الحي">
+      <h2>الدفتر الرياضي الحي</h2>
+      <div class="math-note">معاينة منسّقة لكل سطر (كسور وجذور وأسس ومصفوفات باتجاه عربي)،
+        والنتيجة بجوار أسطر «اطبع» والإسناد البسيط — تتحدث أثناء الكتابة.</div>
+      <div id="mathRows" dir="rtl" aria-live="off"></div>
+      <div id="pwaStatus">العمل أوفلاين (PWA): يُفعَّل عند الفتح عبر https أو localhost.</div>
+    </section>
     <details id="quickref">
       <summary>مرجع سريع — مصطلحات المنهج المصري (انقر للإدراج)</summary>
       <div id="quickref-body"></div>
@@ -657,16 +714,27 @@ function frame(now) {
   }
 }
 // خاصية أرقام المحاور (كخصائص GeoGebra): مشرقية افتراضيًا، محفوظة للمستخدم
-$("axisDigits").value = params.get("axisDigits")
-  || localStorage.getItem("tibyan-axis-digits") || "eastern";
+$("axisDigits").value = params.get("axisDigits") || "eastern";
+// نمط العرض (هندي افتراضيًا تبعًا للمشرقية أعلاه، بلا قراءة localStorage حتى لا يطغى اختيار قديم)
+$("displayMode").value = ["hindi", "modern", "latin"].includes(params.get("displayMode"))
+  ? params.get("displayMode")
+  : ($("axisDigits").value === "eastern" ? "hindi" : "modern");
 function fmtAxis(v, digits = 3) {
   const raw = String(Math.round(v * 10 ** digits) / 10 ** digits);
-  if ($("axisDigits").value !== "eastern") return raw;
+  if (displayMode() !== "hindi") return raw;
   return raw.replace(/[0-9]/g, d => "٠١٢٣٤٥٦٧٨٩"[d])
             .replace(".", "٫").replace("-", "−");
 }
 $("axisDigits").addEventListener("change", () => {
   localStorage.setItem("tibyan-axis-digits", $("axisDigits").value);
+  if ($("axisDigits").value === "eastern") $("displayMode").value = "hindi";
+  else if (displayMode() === "hindi") $("displayMode").value = "modern";
+  updateMathPane();
+  requestRender(); if (backend === "png") run();
+});
+$("displayMode").addEventListener("change", () => {
+  $("axisDigits").value = displayMode() === "hindi" ? "eastern" : "western";
+  updateMathPane();
   requestRender(); if (backend === "png") run();
 });
 // أرقام تدريج محوري س/ص في منظور 2D (طبقة DOM فوق اللوحة، تتبع التحريك والتقريب)
@@ -693,7 +761,7 @@ function drawLabels() {
   const pow = Math.pow(10, Math.floor(Math.log10(rawStep)));
   const step = [1, 2, 5, 10].map(m => m * pow).find(v => v >= rawStep) || 10 * pow;
   const fmt = v => fmtAxis(v);
-  ctx.font = "13px system-ui, sans-serif";
+  ctx.font = "bold 15px 'Noto Naskh Arabic', 'Segoe UI', Tahoma, sans-serif";
   ctx.fillStyle = theme === "light" ? "#26324f" : "#c7d2f2";
   const x0 = panelX + panelW / 2 - cam.panX * k, y0 = h / 2 + cam.panY * k;  // موضع الأصل
   ctx.textAlign = "center";
@@ -725,8 +793,9 @@ function drawLabels() {
   }
   ctx.font = "bold 16px system-ui, sans-serif";
   ctx.textAlign = "left";
-  ctx.fillText("س", w - 24, Math.min(h - 8, Math.max(20, y0 - 10)));
-  ctx.fillText("ص", Math.min(w - 24, Math.max(panelX + 8, x0 + 10)), 22);
+  const latinAxes = displayMode() === "latin";
+  ctx.fillText(latinAxes ? "x" : "س", w - 24, Math.min(h - 8, Math.max(20, y0 - 10)));
+  ctx.fillText(latinAxes ? "y" : "ص", Math.min(w - 24, Math.max(panelX + 8, x0 + 10)), 22);
 }
 $("spin").addEventListener("change", requestRender);
 addEventListener("resize", requestRender);
@@ -751,7 +820,7 @@ function paramsString() {
     d.name + "=" + (sliderValues.has(d.name) ? sliderValues.get(d.name) : d.value));
   lines.push("زمن=" + elapsed(performance.now()));
   lines.push("@axes=" + ($("axes").checked ? 1 : 0));
-  lines.push("@axisdigits=" + ($("axisDigits").value === "eastern" ? 1 : 0));
+  lines.push("@axisdigits=" + (displayMode() === "hindi" ? 1 : 0));
   lines.push("@view=" + viewCode());
   lines.push("@stlQuality=" + ($("stl-quality") ? $("stl-quality").value : 1));
   return lines.join("\n");
@@ -793,8 +862,9 @@ function refreshOutput() {
     if (!wasm) return;
     const text = callParams(wasm.tibyan_run_params, $("src").value, paramsString());
     if (!text.status) {
-      $("out").textContent = new TextDecoder().decode(text.data) +
-        (backendNote ? "\n" + backendNote : "");
+      const decoded = new TextDecoder().decode(text.data);
+      $("out").textContent = decoded + (backendNote ? "\n" + backendNote : "");
+      updateMathPane(decoded, 0);
     }
   }, isMobile ? 300 : 150);
 }
@@ -836,6 +906,7 @@ function setCode(text) {
   $("src").value = text;
   if (window.__cm) window.__cm.set(text);
   highlight();
+  scheduleMathPane();
 }
 window.__setCode = setCode;
 window.__markErrorLine = line => { if (window.__cm) window.__cm.error(line); };
@@ -860,7 +931,7 @@ for (const canvas of [glCanvas, wgpuCanvas]) {
     const k = Math.min(w, rect.height) / cam.scale;
     const x = cam.panX + (px - cx) / k, y = cam.panY - (py - rect.height / 2) / k;
     const fmt = v => fmtAxis(v, 2);
-    $("coord").textContent = "(س، ص) = (" + fmt(x) + "، " + fmt(y) + ")";
+    $("coord").textContent = (displayMode() === "latin" ? "(x, y) = (" : "(س، ص) = (") + fmt(x) + "، " + fmt(y) + ")";
     $("coord").style.display = "block";
   };
   canvas.addEventListener("pointermove", showCoord);
@@ -976,6 +1047,10 @@ const EXAMPLES = {
     "مجسّم للطباعة STL": "ارسم مكعب(٤) فرق كرة(٢٫٦)\n",
     "رسم للطباعة SVG": "ارسم ص = س² بلون أزرق\nارسم س² + ص² = ٢٥ بلون أحمر\n",
   },
+  "دفتر رياضي: كسور وجذور ومصفوفات": {
+    "كسر وجذر وقوة": "اطبع ١/٣\nاطبع جذر(٢)\nاطبع (١ + جذر(٥)) / ٢\nس = ٣\nاطبع س² + ١/س\nارسم ص = ١/س بلون أزرق\n",
+    "مصفوفة ومحدد ومعكوس": "أ = [[١، ٢]، [٣، ٤]]\nاطبع أ\nاطبع محدد(أ)\nاطبع معكوس(أ)\n",
+  },
   "ألوان علمية (المرحلة الثانية)": {
     "تدرج حراري": "ارسم ع = جا(س) × جتا(ص) بلون حراري\n",
     "تدرج طبوغرافي": "ارسم ع = جا(س) × جتا(ص) بلون طبوغرافي\n",
@@ -1043,6 +1118,261 @@ $("share").addEventListener("click", async () => {
   }
 });
 addEventListener("hashchange", async () => { if (await loadFromHash()) run(); });
+
+// ---------- دفتر رياضي حي + عرض RTL + نمط العرض (خارطة الطريق 1.1/1.2) ----------
+// عرض خفيف HTML/CSS فقط: بلا CDN وبلا تضخيم WASM. يحوّل سطر الكود نفسه إلى
+// كسور/جذور/أسس/مصفوفات منسّقة، والنتيجة تأتي من مخرجات المحرك الحالية.
+const DISPLAY_MODES = ["hindi", "modern", "latin"];
+function displayMode() {
+  const el = $("displayMode");
+  return el && DISPLAY_MODES.includes(el.value) ? el.value : "hindi";
+}
+function convertDigits(text) {
+  if (displayMode() === "hindi")
+    return String(text).replace(/[0-9]/g, d => "٠١٢٣٤٥٦٧٨٩"[d]).replace(/\./g, "٫");
+  return String(text).replace(/[٠-٩]/g, d => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+                     .replace(/٫/g, ".");
+}
+const LATIN_VARS = { "س": "x", "ص": "y", "ع": "z", "ر": "r", "ن": "n", "ط": "π",
+                     "جا": "sin", "جتا": "cos", "ظا": "tan", "لو": "log", "ت": "i" };
+const escHtml = t => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+                               .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// اسم متغير: تحويل لاتيني للرموز المفردة، وذيل رقمي/سفلي يصير منخفضًا (ع١، س_٢)
+function renderIdent(name) {
+  if (displayMode() === "latin" && LATIN_VARS[name]) return escHtml(LATIN_VARS[name]);
+  const m = name.match(/^(.+?)(?:_([٠-٩0-9]+)|([٠-٩0-9]+))$/);
+  if (m && m[1].length <= 3)
+    return escHtml(convertDigits(m[1])) + '<sub class="math-sub">'
+         + escHtml(convertDigits(m[2] || m[3])) + "</sub>";
+  return escHtml(convertDigits(name.replace(/_/g, " ")));
+}
+const MATH_LABELS = new Set(["اطبع", "ارسم", "ارجع", "معادلة", "دالة", "لكل",
+  "طالما", "إذا", "وإلا", "منزلق", "بلون", "عند", "في", "خطوة", "درجة", "درجات"]);
+function mathTokens(line) {
+  const re = /\s*(?:("(?:[^"\\]|\\.)*"|«[^»]*»)|([٠-٩0-9]+(?:[٫.][٠-٩0-9]+)?)|([\p{L}_][\p{L}\p{M}0-9٠-٩_]*)|([⁰¹²³⁴⁵⁶⁷⁸⁹]+)|(\.\.|<=|>=|==|!=)|(\S))/gu;
+  const out = []; let m;
+  while ((m = re.exec(line)) && out.length < 300) {
+    if (m[1]) out.push({ t: "str", v: m[1] });
+    else if (m[2]) out.push({ t: "num", v: m[2] });
+    else if (m[3]) out.push({ t: "id", v: m[3] });
+    else if (m[4]) out.push({ t: "sup", v: m[4] });
+    else if (m[5]) out.push({ t: "op", v: m[5] });
+    else if (m[6]) out.push({ t: "sym", v: m[6] });
+  }
+  return out;
+}
+const SUP_DIGITS = { "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4",
+                     "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9" };
+// محلل تعبير صغير (جمع < ضرب/قسمة < قوة < ذرة) ينتج HTML آمنًا بالهروب دائمًا
+function renderMathLine(rawLine) {
+  let line = String(rawLine).slice(0, 600), comment = "";
+  const hash = line.indexOf("#");
+  if (hash >= 0) { comment = line.slice(hash); line = line.slice(0, hash); }
+  const toks = mathTokens(line); let i = 0;
+  const isSlider = /^\s*منزلق(?=\s|$)/.test(line);
+  const peek = () => toks[i], next = () => toks[i++];
+  const isSym = (tok, v) => tok && tok.t === "sym" && tok.v === v;
+  const opSpan = v => '<span class="math-op">' + escHtml(v) + "</span>";
+  function parseExpr() {
+    let left = parseTerm();
+    while (peek() && peek().t === "sym" && ["+", "-", "−"].includes(peek().v)) {
+      const op = next().v; left += opSpan(op === "+" ? "+" : "−") + parseTerm();
+    }
+    return left;
+  }
+  function parseTerm() {
+    let left = parseUnary();
+    for (;;) {
+      const tok = peek(); if (!tok) break;
+      if (tok.t === "sym" && ["×", "*"].includes(tok.v)) {
+        next(); left += opSpan("×") + parseUnary();
+      } else if (tok.t === "sym" && ["/", "÷"].includes(tok.v)) {
+        next();
+        left = '<span class="math-frac"><span class="math-num">' + left
+             + '</span><span class="math-den">' + parseUnary() + "</span></span>";
+      } else if ((tok.t === "num" || isSym(tok, "(") || isSym(tok, "[") || isSym(tok, "√")
+                  || (tok.t === "id" && !MATH_LABELS.has(tok.v)))
+                 && left !== "") {
+        left += " " + parseUnary();   // ضرب ضمني: ٢س، ٣(س+١)
+      } else break;
+    }
+    return left;
+  }
+  function parseUnary() {
+    if (isSym(peek(), "-") || isSym(peek(), "−")) { next(); return "−" + parseUnary(); }
+    if (isSym(peek(), "+")) { next(); return parseUnary(); }
+    return parsePow();
+  }
+  function parsePow() {
+    let base = parseAtom();
+    for (;;) {
+      const tok = peek();
+      if (tok && tok.t === "sup") {
+        next();
+        base += '<sup class="math-sup">'
+              + escHtml(convertDigits([...tok.v].map(c => SUP_DIGITS[c]).join(""))) + "</sup>";
+      } else if (isSym(tok, "^")) {
+        next();
+        base += '<sup class="math-sup">' + parseUnary() + "</sup>";
+      } else break;
+    }
+    return base;
+  }
+  function parseList(close) {   // عناصر مفصولة بـ«،» أو «,» حتى قوس الإغلاق
+    const items = [];
+    if (!isSym(peek(), close)) {
+      items.push(parseExpr());
+      while (peek() && peek().t === "sym" && ["،", ","].includes(peek().v)) {
+        next(); items.push(parseExpr());
+      }
+    }
+    if (isSym(peek(), close)) next();
+    return items;
+  }
+  function sqrtHtml(inner) {
+    return '<span class="math-sqrt"><span class="math-radical">√</span>'
+         + '<span class="math-radicand">' + inner + "</span></span>";
+  }
+  function parseAtom() {
+    const tok = next(); if (!tok) return "";
+    let html;
+    if (tok.t === "num") html = escHtml(convertDigits(tok.v));
+    else if (tok.t === "str") html = '<span class="math-com">' + escHtml(tok.v) + "</span>";
+    else if (tok.t === "id" && (tok.v === "جذر" || tok.v === "sqrt") && isSym(peek(), "(")) {
+      next(); html = sqrtHtml(parseList(")").join("، "));
+    } else if (tok.t === "id" && tok.v === "مطلق" && isSym(peek(), "(")) {
+      next(); html = "|" + parseList(")").join("، ") + "|";
+    } else if (tok.t === "id" && isSym(peek(), "(")) {
+      next();
+      html = renderIdent(tok.v) + "(" + parseList(")").join("، ") + ")";
+    } else if (tok.t === "id") html = renderIdent(tok.v);
+    else if (isSym(tok, "(")) html = "(" + parseList(")").join("، ") + ")";
+    else if (isSym(tok, "[")) {
+      if (isSym(peek(), "[")) {   // مصفوفة: صفوف [[..]،[..]]
+        const rows = [];
+        while (isSym(peek(), "[")) { next(); rows.push(parseList("]")); 
+          if (peek() && peek().t === "sym" && ["،", ","].includes(peek().v)) next(); }
+        if (isSym(peek(), "]")) next();
+        html = '<span class="math-matrix"><table>'
+             + rows.map(r => "<tr>" + r.map(c => "<td>" + c + "</td>").join("") + "</tr>").join("")
+             + "</table></span>";
+      } else if (isSlider) {
+        html = "[" + parseList("]").join("، ") + "]";
+      } else {
+        html = '<span class="math-matrix"><table><tr>'
+             + parseList("]").map(c => "<td>" + c + "</td>").join("") + "</tr></table></span>";
+      }
+    } else if (isSym(tok, "√")) html = sqrtHtml(parseAtom());
+    else html = escHtml(convertDigits(tok.v));
+    // لواحق: طريقة .دوّر(...) وعاملي !
+    for (;;) {
+      if (isSym(peek(), ".") && toks[i + 1] && toks[i + 1].t === "id") {
+        next(); const name = next().v;
+        html += "." + renderIdent(name);
+        if (isSym(peek(), "(")) { next(); html += "(" + parseList(")").join("، ") + ")"; }
+      } else if (isSym(peek(), "!")) { next(); html += "!"; }
+      else break;
+    }
+    return html;
+  }
+  let html = "", guard = 0;
+  while (i < toks.length && guard++ < 400) {
+    const tok = peek();
+    if (tok.t === "id" && MATH_LABELS.has(tok.v)) {
+      next(); html += ' <span class="math-kw">' + escHtml(tok.v) + "</span> ";
+    } else if ((tok.t === "op") || (tok.t === "sym"
+               && ["=", "<", ">", "≤", "≥", "≠", ":", "،", ",", ";", "؛"].includes(tok.v))) {
+      next();
+      const v = { "<=": "≤", ">=": "≥", "!=": "≠", "==": "=" }[tok.v] || tok.v;
+      html += opSpan(v);
+    } else if (isSym(tok, "..")) { next(); html += opSpan(".."); }
+    else {
+      const before = i, part = parseExpr();
+      html += (html && !html.endsWith(" ") ? " " : "") + part;
+      if (i === before) { html += escHtml(next().v); }   // لا حلقة لا نهائية أبدًا
+    }
+  }
+  if (comment) html += ' <span class="math-com">' + escHtml(comment) + "</span>";
+  return html.trim();
+}
+// نتائج الأسطر: «اطبع» تُقابل مخرجات المحرك بالترتيب (سطر الملخص الأخير يُستبعد)،
+// والإسناد البسيط الأعلى مستوى يُقاس بتشغيل إضافي واحد يطبع قيمته النهائية.
+let lastRunOutput = null, lastRunStatus = 1, lastProbe = { src: null, map: new Map() };
+let mathPaneTimer = null;
+function scheduleMathPane() {
+  clearTimeout(mathPaneTimer);
+  mathPaneTimer = setTimeout(() => updateMathPane(), 220);
+}
+function probeAssignments(src, lines) {
+  const counts = new Map(), order = [];
+  lines.forEach((line, idx) => {
+    const m = line.match(/^\s*([\p{L}_][\p{L}\p{N}_]*)\s*=(?!=)/u);
+    if (m && !/معادلة/.test(line)) {
+      counts.set(m[1], (counts.get(m[1]) || 0) + 1);
+      order.push([idx, m[1]]);
+    }
+  });
+  const singles = order.filter(([, name]) => counts.get(name) === 1).slice(0, 12);
+  const map = new Map();
+  if (!singles.length || !wasm || src.length > 6000) return map;
+  try {
+    const probeSrc = src + "\n" + singles.map(([, n]) => "اطبع " + n).join("\n") + "\n";
+    const res = callParams(wasm.tibyan_run_params, probeSrc, paramsString());
+    if (res.status) return map;
+    const out = new TextDecoder().decode(res.data).split("\n");
+    if (/رُسم|لم يُرسم/.test(out[out.length - 1] || "")) out.pop();
+    const values = out.slice(out.length - singles.length);
+    if (values.length === singles.length)
+      singles.forEach(([idx], k) => map.set(idx, values[k]));
+  } catch { /* المعاينة وحدها تكفي إن تعذّر القياس */ }
+  return map;
+}
+function updateMathPane(outputText, status) {
+  const rowsEl = $("mathRows"); if (!rowsEl) return;
+  const src = $("src").value, lines = src.split("\n");
+  const fresh = outputText !== undefined;
+  if (fresh) { lastRunOutput = outputText; lastRunStatus = status; }
+  if (fresh && !status) lastProbe = { src, map: probeAssignments(src, lines) };
+  const results = new Map(lastProbe.src === src ? lastProbe.map : []);
+  if (lastRunOutput !== null && !lastRunStatus) {
+    const out = lastRunOutput.split("\n");
+    if (/رُسم|لم يُرسم/.test(out[out.length - 1] || "")) out.pop();
+    const prints = lines.map((l, idx) => (/^\s*اطبع(?=\s|$)/.test(l) ? idx : -1)).filter(x => x >= 0);
+    // مقابلة دقيقة عند تساوي العدد؛ عند التكرار (حلقة/دالة) تُعرض القيم بالترتيب
+    // على أسطر «اطبع» المتاحة وتُجمع الزيادة في آخرها بدل إخفائها
+    prints.forEach((idx, k) => {
+      if (k < out.length)
+        results.set(idx, k === prints.length - 1 && out.length > prints.length
+          ? out.slice(k).join("، ") : out[k]);
+    });
+  }
+  rowsEl.dir = displayMode() === "latin" ? "ltr" : "rtl";
+  const rows = [];
+  lines.slice(0, 200).forEach((line, idx) => {
+    if (!line.trim()) return;
+    const result = results.has(idx)
+      ? '<span class="math-result">= ' + renderMathLine(results.get(idx)) + "</span>" : "";
+    rows.push('<div class="math-row"><span class="math-lineno">'
+      + escHtml(convertDigits(idx + 1)) + '</span><span class="math-expr">'
+      + renderMathLine(line) + "</span>" + result + "</div>");
+  });
+  if (lines.length > 200)
+    rows.push('<div class="math-note">… تُعرض أول ٢٠٠ سطر فقط في الدفتر.</div>');
+  rowsEl.innerHTML = rows.join("") || '<div class="math-note">اكتب سطرًا رياضيًا ليظهر هنا.</div>';
+}
+updateMathPane();
+// PWA: تسجيل Service Worker (https/localhost فقط) للتثبيت والعمل أوفلاين
+if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
+  navigator.serviceWorker.register("sw.js")
+    .then(() => { $("pwaStatus").textContent =
+      "العمل أوفلاين (PWA): مفعّل — تُخزَّن الصفحة والمحرك والمحرر محليًا بعد أول تحميل."; })
+    .catch(e => { $("pwaStatus").textContent =
+      "العمل أوفلاين (PWA): تعذّر التسجيل (" + e.message + ")."; });
+}
+addEventListener("offline", () => { $("pwaStatus").textContent =
+  "أنت أوفلاين الآن — تبيان يعمل من النسخة المخزنة محليًا."; });
+addEventListener("online", () => { $("pwaStatus").textContent =
+  "عاد الاتصال — تُحدَّث النسخة المخزنة في الخلفية."; });
 
 // ---------- محرك تبيان (WASM) ----------
 let wasmBytes = null;
@@ -1155,6 +1485,7 @@ async function run() {
   }
   const text = callParams(wasm.tibyan_run_params, src, paramsString());
   out.textContent = new TextDecoder().decode(text.data);
+  updateMathPane(out.textContent, text.status);
   out.className = text.status ? "err" : "";
   const errLine = text.status
     ? (out.textContent.match(/السطر\s*([0-9٠-٩]+)/) || [])[1] : null;
@@ -1201,6 +1532,7 @@ $("src").addEventListener("input", () => {
     highlightQueued = true;
     requestAnimationFrame(() => { highlightQueued = false; highlight(); });
   }
+  scheduleMathPane();   // معاينة الدفتر أسرع من إعادة الرسم
   clearTimeout(debounce);
   debounce = setTimeout(run, isMobile ? 650 : 350);   // إعادة رسم أثناء الكتابة
 });
