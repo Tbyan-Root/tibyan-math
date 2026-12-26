@@ -92,6 +92,24 @@
                      background: var(--ghost); color: var(--text); font-weight: normal; }
   label.disabled { opacity: .45; }
 
+  /* المرحلة 3: CodeMirror 6 + مؤشر إحداثيات + تبويبات موبايل */
+  #cm { display:none; border:1px solid var(--border); border-radius:10px; overflow:hidden; background:var(--card); }
+  #cm .cm-editor { min-height:340px; font:17px/1.9 "Consolas",monospace; }
+  #cm .cm-scroller { direction:rtl; unicode-bidi:plaintext; text-align:right; overflow:auto; }
+  #cm .cm-content { caret-color:var(--accent); padding:12px 4px; }
+  #cm .cm-gutters { background:var(--panel); color:var(--muted); border:0; }
+  #cm .cm-activeLine { background:rgba(212,160,32,.08); }
+  #cm .cm-error-line { background:rgba(255,60,60,.22) !important; }
+  #cm .tok-kw{color:var(--kw);font-weight:bold} #cm .tok-num{color:var(--num)}
+  #cm .tok-com{color:var(--com);font-style:italic} #cm .tok-str{color:var(--str)}
+  #coord { position:absolute; inset-inline-start:10px; bottom:10px; z-index:6; display:none;
+           background:var(--panel); color:var(--text); border:1px solid var(--border);
+           border-radius:8px; padding:4px 12px; font-size:14px; font-variant-numeric:tabular-nums;
+           pointer-events:none; }
+  #tabs { display:none; gap:6px; margin:0 0 8px; }
+  #tabs button { flex:1; margin:0; background:var(--ghost); color:var(--text); }
+  #tabs button.active { background:var(--accent); color:#141414; }
+
   /* ===== التجاوب مع كل الشاشات: ديسكتوب / تابلت / موبايل ===== */
   /* تابلت أفقي ولابتوب صغير: عمودان أضيق ولوحة أقصر قليلًا */
   @media (max-width: 1180px) {
@@ -105,12 +123,17 @@
     main { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 10px; }
     .view-pane { order: -1; position: sticky; top: 0; z-index: 5;
                  background: var(--bg); padding: 6px 0 8px; }
+    #tabs { display:flex; }
+    body[data-tab="code"] .view-pane { display:none; }
+    body[data-tab="view"] .code-pane { display:none; }
+    .view-pane { position:static; }
     canvas.view { height: clamp(250px, 40vh, 430px); height: clamp(250px, 40dvh, 430px); min-height: 0; }
     #fallback { max-height: 40vh; max-height: 40dvh; object-fit: contain; }
     .bar { gap: 6px 10px; font-size: 12.5px; margin-top: 6px; }
     .bar select { max-width: 44vw; }
     .segmented button { padding: 6px 12px; }
     .editor textarea, .editor pre { min-height: 260px; }
+    #cm .cm-editor { min-height:260px; }
     header { padding: 10px 14px; gap: 8px; }
     header p { line-height: 1.6; }
     #theme { flex: 0 0 auto; }
@@ -170,6 +193,7 @@
   <button id="theme" class="ghost" style="margin:0">الوضع الفاتح (سبورة ذكية)</button>
 </header>
 <main>
+  <div id="tabs" role="tablist"><button id="tabView" class="active">الرسم</button><button id="tabCode">الكود</button></div>
   <section class="code-pane">
     <div class="tools">
       <label>مثال جاهز:
@@ -178,7 +202,8 @@
       <button id="share" class="ghost">مشاركة الرابط</button>
     </div>
     <div class="symbols" id="symbols" aria-label="رموز رياضية"></div>
-    <div class="editor">
+    <div id="cm" aria-label="محرر كود تبيان"></div>
+    <div class="editor" id="fallbackEditor">
     <pre id="highlight" aria-hidden="true"></pre>
     <textarea id="src" spellcheck="false" dir="rtl"># تبيان — جرّب تعديل الأرقام، الرسم يتحدث لحظيًا
 # علامة = للإسناد، والمعادلة تُسبق بـ«ارسم» أو «معادلة»
@@ -220,6 +245,7 @@
       <canvas id="gl" class="view" style="display:none"></canvas>
       <img id="fallback" alt="ناتج رسم تبيان (احتياطي)">
       <canvas id="labels" aria-hidden="true"></canvas>
+      <div id="coord" aria-live="off"></div>
     </div>
     <div class="bar">
       <span id="backend">المحرك: …</span>
@@ -719,10 +745,48 @@ function syncScroll() {
   pre.style.transform = "translate(" + ta.scrollLeft + "px," + (-ta.scrollTop) + "px)";
 }
 $("src").addEventListener("scroll", syncScroll);
+// مصدر الكود واحد (textarea) وCodeMirror مرآة له عند توفره
+window.__cm = null;
+function setCode(text) {
+  $("src").value = text;
+  if (window.__cm) window.__cm.set(text);
+  highlight();
+}
+window.__setCode = setCode;
+window.__markErrorLine = line => { if (window.__cm) window.__cm.error(line); };
+// تبويبات الموبايل: لوحة واحدة مرسومة في كل لحظة تخفيفًا على الهاتف
+document.body.dataset.tab = "view";
+for (const [id, tab] of [["tabView","view"],["tabCode","code"]])
+  $(id).addEventListener("click", () => {
+    document.body.dataset.tab = tab;
+    $("tabView").classList.toggle("active", tab === "view");
+    $("tabCode").classList.toggle("active", tab === "code");
+    if (tab === "view") requestRender();
+  });
+// مؤشر إحداثيات حي (س، ص) في منظور 2D والمنقسم
+for (const canvas of [glCanvas, wgpuCanvas]) {
+  const showCoord = e => {
+    const eff = effectiveView(), rect = canvas.getBoundingClientRect();
+    const px = e.clientX - rect.left, py = e.clientY - rect.top;
+    const in2d = eff === "2d" || (eff === "split" && px > rect.width / 2);
+    if (!in2d) { $("coord").style.display = "none"; return; }
+    const w = eff === "split" ? rect.width / 2 : rect.width;
+    const cx = eff === "split" ? rect.width * 3 / 4 : rect.width / 2;
+    const k = Math.min(w, rect.height) / cam.scale;
+    const x = cam.panX + (px - cx) / k, y = cam.panY - (py - rect.height / 2) / k;
+    const fmt = v => (Math.round(v * 100) / 100).toLocaleString("ar-EG");
+    $("coord").textContent = "(س، ص) = (" + fmt(x) + "، " + fmt(y) + ")";
+    $("coord").style.display = "block";
+  };
+  canvas.addEventListener("pointermove", showCoord);
+  canvas.addEventListener("pointerdown", showCoord);
+  canvas.addEventListener("pointerleave", () => $("coord").style.display = "none");
+}
 for (const sym of ["²","³","×","÷","ط","θ","≤","≥","≠","،",".."]) {
   const b = document.createElement("button");
   b.type = "button"; b.textContent = sym; b.title = "إدراج " + sym;
   b.addEventListener("click", () => {
+    if (window.__cm) { window.__cm.insert(sym); return; }
     const ta = $("src");
     ta.setRangeText(sym, ta.selectionStart, ta.selectionEnd, "end");
     ta.focus();
@@ -774,9 +838,8 @@ for (const [cat, items] of Object.entries(QUICKREF)) {
     const b = document.createElement("button");
     b.type = "button"; b.textContent = label;
     b.addEventListener("click", () => {
-      $("src").value = code;
+      setCode(code);
       sliderValues.clear();
-      highlight();
       run();
       $("src").scrollIntoView({ behavior: "smooth", block: "nearest" });
     });
@@ -840,40 +903,54 @@ for (const [cat, items] of Object.entries(EXAMPLES)) {
 $("examples").addEventListener("change", e => {
   if (!e.target.value) return;
   const [cat, name] = e.target.value.split("|");
-  $("src").value = EXAMPLES[cat][name];
+  setCode(EXAMPLES[cat][name]);
   sliderValues.clear();
-  highlight();
   run();
 });
 
 // ---------- مشاركة الدرس بالرابط (بلا خادم) ----------
-function encodeCode(src) {
-  return btoa(unescape(encodeURIComponent(src)))
-    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf)))
+  .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64url = t => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")),
+  c => c.charCodeAt(0));
+async function encodeCode(src) {
+  const raw = new TextEncoder().encode(src);
+  if (window.CompressionStream) {
+    const stream = new Blob([raw]).stream()
+      .pipeThrough(new CompressionStream("gzip"));
+    return "gz." + b64url(await new Response(stream).arrayBuffer());
+  }
+  return b64url(raw);
 }
-function decodeCode(code) {
-  return decodeURIComponent(escape(atob(
-    code.replace(/-/g, "+").replace(/_/g, "/"))));
+async function decodeCode(code) {
+  if (code.startsWith("gz.")) {
+    const stream = new Blob([unb64url(code.slice(3))]).stream()
+      .pipeThrough(new DecompressionStream("gzip"));
+    return new TextDecoder().decode(await new Response(stream).arrayBuffer());
+  }
+  try { return new TextDecoder().decode(unb64url(code)); }
+  catch { return decodeURIComponent(escape(atob(
+    code.replace(/-/g, "+").replace(/_/g, "/")))); }
 }
-function loadFromHash() {
-  const m = location.hash.match(/#code=([A-Za-z0-9\-_]+)/);
+async function loadFromHash() {
+  const m = location.hash.match(/#code=([A-Za-z0-9\-_.]+)/);
   if (!m) return false;
   try {
-    $("src").value = decodeCode(m[1]);
+    setCode(await decodeCode(m[1]));
     sliderValues.clear();
     return true;
   } catch { return false; }
 }
 $("share").addEventListener("click", async () => {
-  history.replaceState(null, "", "#code=" + encodeCode($("src").value));
+  history.replaceState(null, "", "#code=" + await encodeCode($("src").value));
   try {
     await navigator.clipboard.writeText(location.href);
-    $("out").textContent = "نُسخ رابط المشاركة: افتحه في أي متصفح فيظهر الدرس نفسه.";
+    $("out").textContent = "نُسخ رابط المشاركة المضغوط: افتحه في أي متصفح فيظهر الدرس نفسه.";
   } catch {
     $("out").textContent = "رابط المشاركة جاهز في شريط العنوان، انسخه يدويًا.";
   }
 });
-addEventListener("hashchange", () => { if (loadFromHash()) { highlight(); run(); } });
+addEventListener("hashchange", async () => { if (await loadFromHash()) run(); });
 
 // ---------- محرك تبيان (WASM) ----------
 async function load() {
@@ -881,7 +958,7 @@ async function load() {
   const res = await fetch("tibyan.wasm");
   const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
   wasm = instance.exports;
-  loadFromHash();
+  await loadFromHash();
   highlight();
   run();
 }
@@ -951,6 +1028,10 @@ async function run() {
   const text = callParams(wasm.tibyan_run_params, src, paramsString());
   out.textContent = new TextDecoder().decode(text.data);
   out.className = text.status ? "err" : "";
+  const errLine = text.status
+    ? (out.textContent.match(/السطر\s*([0-9٠-٩]+)/) || [])[1] : null;
+  window.__markErrorLine(errLine
+    ? +errLine.replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d)) : 0);
   if (backendNote) out.textContent += "\n" + backendNote;
   if (text.status) return;
   if (backend === "png") { showFallback(src); return; }
@@ -1006,6 +1087,91 @@ $("save").addEventListener("click", () => {
 });
 highlight();
 load().catch(e => { $("out").textContent = "تعذّر تحميل المحرك: " + e; });
+</script>
+
+<script type="importmap">
+{"imports":{
+ "codemirror":"https://esm.sh/codemirror@6.0.2?deps=@codemirror/state@6.5.2,@codemirror/view@6.36.8,@codemirror/commands@6.8.1",
+ "@codemirror/state":"https://esm.sh/@codemirror/state@6.5.2",
+ "@codemirror/view":"https://esm.sh/@codemirror/view@6.36.8?deps=@codemirror/state@6.5.2",
+ "@codemirror/commands":"https://esm.sh/@codemirror/commands@6.8.1?deps=@codemirror/state@6.5.2,@codemirror/view@6.36.8"}}
+</script>
+<script type="module">
+// CodeMirror 6 في طبقة الويب فقط؛ إن تعذّر تحميله (بلا إنترنت) يبقى المحرر الاحتياطي
+try {
+  const [{ EditorView, basicSetup }, { EditorState, StateEffect, StateField },
+         { Decoration, ViewPlugin, keymap }, { indentWithTab }] =
+    await Promise.all([import("codemirror"), import("@codemirror/state"),
+                       import("@codemirror/view"), import("@codemirror/commands")]);
+  const ta = document.getElementById("src");
+  const setError = StateEffect.define();
+  const errorField = StateField.define({
+    create: () => Decoration.none,
+    update(deco, tr) {
+      deco = deco.map(tr.changes);
+      for (const e of tr.effects) if (e.is(setError)) {
+        deco = e.value > 0 && e.value <= tr.state.doc.lines
+          ? Decoration.set([Decoration.line({ class: "cm-error-line" })
+              .range(tr.state.doc.line(e.value).from)])
+          : Decoration.none;
+      }
+      return deco;
+    },
+    provide: f => EditorView.decorations.from(f),
+  });
+  const KW = new Set(document.querySelector("#symbols") ? [] : []);
+  const keywords = ["ارسم","معادلة","منزلق","خطوة","دالة","ارجع","اطبع","إذا","وإلا","لكل","في","طالما","بلون","عند","درجة","طرح","فرق","اتحاد","تقاطع","جا","جتا","ظا","قا","قتا","ظتا","جذر","لو","مقياس","كرة","مكعب","متوازي_مستطيلات","أسطوانة","مخروط","حلقة","مستوى","زمن","يساوي","مساحة","محيط","حجم","مماس","نهاية","مشتقة","متوسط","وسط_حسابي","وسيط","منوال","محدد","معكوس","منشور","هرم","سهم","مثلث","دائرة","شفافية","مقطع"];
+  const highlightPlugin = ViewPlugin.fromClass(class {
+    constructor(view) { this.decorations = this.build(view); }
+    update(u) { if (u.docChanged || u.viewportChanged) this.decorations = this.build(u.view); }
+    build(view) {
+      const out = [], re = /(#[^\n]*)|("(?:[^"\\]|\\.)*"|«[^»]*»)|([٠-٩0-9]+(?:[٫.][٠-٩0-9]+)?)|([\p{L}_][\p{L}\p{N}_]*)/gu;
+      for (const { from, to } of view.visibleRanges) {
+        const text = view.state.doc.sliceString(from, to); let m;
+        while ((m = re.exec(text))) {
+          const cls = m[1] ? "tok-com" : m[2] ? "tok-str" : m[3] ? "tok-num"
+            : keywords.includes(m[4]) ? "tok-kw" : "";
+          if (cls) out.push(Decoration.mark({ class: cls })
+            .range(from + m.index, from + m.index + m[0].length));
+        }
+      }
+      return Decoration.set(out);
+    }
+  }, { decorations: v => v.decorations });
+  let syncing = false;
+  const view = new EditorView({
+    parent: document.getElementById("cm"),
+    state: EditorState.create({
+      doc: ta.value,
+      extensions: [
+        basicSetup, errorField, highlightPlugin,
+        keymap.of([indentWithTab]),
+        EditorState.tabSize.of(4),
+        EditorView.contentAttributes.of({ dir: "rtl", "aria-label": "محرر كود تبيان" }),
+        EditorView.updateListener.of(u => {
+          if (u.docChanged && !syncing) {
+            ta.value = u.state.doc.toString();
+            ta.dispatchEvent(new Event("input"));
+          }
+        }),
+      ],
+    }),
+  });
+  window.__cm = {
+    set(text) { syncing = true;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+      syncing = false; },
+    insert(text) { const r = view.state.selection.main;
+      view.dispatch({ changes: { from: r.from, to: r.to, insert: text },
+                      selection: { anchor: r.from + text.length } });
+      view.focus(); },
+    error(line) { view.dispatch({ effects: setError.of(line || 0) }); },
+  };
+  document.getElementById("cm").style.display = "block";
+  document.getElementById("fallbackEditor").style.display = "none";
+} catch (e) {
+  console.warn("CodeMirror غير متاح، يُستخدم المحرر الاحتياطي:", e);
+}
 </script>
 </body>
 </html>
