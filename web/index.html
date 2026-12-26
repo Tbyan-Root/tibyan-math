@@ -84,6 +84,13 @@
   .viewwrap { position: relative; }
   #labels { position: absolute; inset: 0; width: 100%; height: 100%;
             pointer-events: none; display: none; }
+  /* أزرار تكبير/تصغير فوق اللوحة كما في GeoGebra */
+  .zoomctl { position: absolute; left: 10px; bottom: 10px; display: flex;
+             flex-direction: column; gap: 6px; z-index: 3; }
+  .zoomctl button { margin: 0; width: 40px; height: 40px; padding: 0;
+             font-size: 22px; line-height: 1; border-radius: 50%;
+             background: var(--panel); color: var(--text);
+             border: 1px solid var(--border); box-shadow: 0 1px 4px rgba(0,0,0,.25); }
   .segmented { display: inline-flex; border: 1px solid var(--border);
                border-radius: 8px; overflow: hidden; }
   .segmented button { margin: 0; padding: 5px 14px; font-size: 13.5px;
@@ -308,6 +315,10 @@
       <canvas id="gl" class="view" style="display:none"></canvas>
       <img id="fallback" alt="ناتج رسم تبيان (احتياطي)">
       <canvas id="labels" aria-hidden="true"></canvas>
+      <div class="zoomctl" id="zoomctl">
+        <button id="zoomIn" title="تكبير" aria-label="تكبير">+</button>
+        <button id="zoomOut" title="تصغير" aria-label="تصغير">−</button>
+      </div>
       <div id="coord" aria-live="off"></div>
     </div>
     <div class="bar">
@@ -396,10 +407,10 @@ function showView() {
   $("spin").disabled = eff === "2d";
   $("spinLabel").classList.toggle("disabled", eff === "2d");
   $("hint").textContent = eff === "2d"
-    ? "اسحب للتحريك • عجلة الفأرة للتقريب • الدوران مقفل في 2D"
+    ? "اسحب للتحريك • العجلة/القرص للتقريب حول المؤشر • اسحب محورًا لتكبيره وحده"
     : eff === "split"
-    ? "منقسم: 2D يمينًا (تحريك) و3D يسارًا (تدوير) • العجلة للتقريب"
-    : "اسحب للتدوير المداري • عجلة الفأرة للتقريب";
+    ? "منقسم: 2D يمينًا و3D يسارًا • العجلة/القرص للتقريب • اسحب محورًا لتكبيره وحده"
+    : "اسحب للتدوير المداري • العجلة/القرص للتقريب";
   $("labels").style.display = eff !== "3d" && backend !== "png" ? "block" : "none";
   requestRender();
 }
@@ -415,6 +426,7 @@ function showBackend() {
   wgpuCanvas.style.display = backend === "webgpu" ? "block" : "none";
   glCanvas.style.display = backend === "webgl" ? "block" : "none";
   if (backend !== "png") $("fallback").style.display = "none";
+  $("zoomctl").style.display = backend === "png" ? "none" : "flex";
   showView();
 }
 
@@ -482,7 +494,7 @@ function drawWebGPU(now, w, h) {
   gpu.device.queue.writeBuffer(gpu.uniformBuf, 0, new Float32Array(
     [w, h, elapsed(now), cam.yaw, cam.pitch, cam.dist,
      viewCode(), $("axes").checked ? 1 : 0,
-     ...sliderUniforms(), cam.panX, cam.panY, cam.scale, lightUniform(), qualityLevel(), 0, 0, 0]));
+     ...sliderUniforms(), cam.panX, cam.panY, cam.scaleX, cam.scaleY, lightUniform(), qualityLevel(), 0, 0]));
   const encoder = gpu.device.createCommandEncoder();
   const pass = encoder.beginRenderPass({ colorAttachments: [{
     view: gpu.ctx.getCurrentTexture().createView(),
@@ -551,7 +563,7 @@ function drawWebGL(now, w, h) {
   gl.uniform1f(uniforms.uDist, cam.dist);
   gl.uniform1f(uniforms.uView, viewCode());
   gl.uniform2f(uniforms.uPan, cam.panX, cam.panY);
-  gl.uniform1f(uniforms.uScale, cam.scale);
+  gl.uniform2f(uniforms.uScale, cam.scaleX, cam.scaleY);
   gl.uniform1f(uniforms.uLight, lightUniform());
   gl.uniform1f(uniforms.uQuality, qualityLevel());
   gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -582,7 +594,17 @@ function fallbackToWebGL(reason) {
 }
 
 // ---------- كاميرا تفاعلية (مشتركة بين المحركين) ----------
-const HOME = { yaw: 0.65, pitch: 0.43, dist: 12.7, panX: 0, panY: 0, scale: 13 };
+// الزوم على طريقة GeoGebra تمامًا:
+// - عجلة الفأرة: تقريب ناعم متناسب مع مقدار اللفة، حول المؤشر بالضبط
+//   (النقطة الرياضية تحت المؤشر تبقى تحته)، وCtrl+عجلة = قرص لوحة اللمس.
+// - Shift+عجلة يكبّر محور س وحده وAlt+عجلة محور ص وحده.
+// - قرص بإصبعين (Pinch) على الموبايل: تكبير حول منتصف الإصبعين مع
+//   تحريك متزامن بحركة المنتصف، كما في GeoGebra.
+// - سحب محور س أفقيًا يكبّر محور س وحده وسحب محور ص رأسيًا يكبّر ص وحده
+//   (الأصل ثابت)، وسحب الخلفية يحرك العرض ١:١ مع المؤشر/الإصبع.
+// - نقر مزدوج يكبّر ×١٫٥ حول المؤشر وShift+نقر مزدوج يصغّر، وأزرار +/−
+//   تكبّر حول مركز اللوحة ×١٫٢٥ كما في GeoGebra.
+const HOME = { yaw: 0.65, pitch: 0.43, dist: 12.7, panX: 0, panY: 0, scaleX: 13, scaleY: 13 };
 let cam = { ...HOME };
 let userMovedCam = false;   // بعد تحريك المستخدم لا يفرض auto-fit نفسه
 let lastBounds2d = null;
@@ -591,33 +613,133 @@ $("reset").addEventListener("click", () => {
   if (lastBounds2d) applyBounds2d(lastBounds2d);
   requestRender();
 });
+const SCALE_MIN = 0.02, SCALE_MAX = 2000;   // مدى زوم واسع كـGeoGebra
+const clampScale = v => Math.max(SCALE_MIN, Math.min(SCALE_MAX, v));
 function applyBounds2d(b) {
   cam.panX = b.cx; cam.panY = b.cy;
-  cam.scale = Math.max(2, Math.min(40, 2 * b.range));
+  cam.scaleX = cam.scaleY = clampScale(2 * b.range);
 }
+// هندسة لوحة 2D الفعلية (في المنقسم نصف العرض الأيمن) وإحداثيات نقطة فيها
+function panelGeom(canvas, clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  const split = effectiveView() === "split";
+  const panelW = split ? rect.width / 2 : rect.width;
+  const panelX = split ? rect.width / 2 : 0;
+  const minDim = Math.min(panelW, rect.height);
+  return { rect, split, panelW, panelX, minDim,
+           cx: panelX + panelW / 2, cy: rect.height / 2,
+           px: clientX - rect.left, py: clientY - rect.top,
+           kx: minDim / cam.scaleX, ky: minDim / cam.scaleY };
+}
+const in2dPanel = (canvas, clientX) => {
+  const rect = canvas.getBoundingClientRect();
+  return effectiveView() === "2d" ||
+    (effectiveView() === "split" && clientX - rect.left > rect.width / 2);
+};
+// تكبير حول نقطة شاشة: factor > 1 تقريب. axis: both | x | y
+function zoom2dAt(canvas, clientX, clientY, factor, axis = "both") {
+  if (!isFinite(factor) || factor <= 0) return;
+  const g = panelGeom(canvas, clientX, clientY);
+  const mx = cam.panX + (g.px - g.cx) / g.kx;   // النقطة الرياضية تحت المؤشر
+  const my = cam.panY - (g.py - g.cy) / g.ky;
+  if (axis !== "y") cam.scaleX = clampScale(cam.scaleX / factor);
+  if (axis !== "x") cam.scaleY = clampScale(cam.scaleY / factor);
+  const kx = g.minDim / cam.scaleX, ky = g.minDim / cam.scaleY;
+  cam.panX = mx - (g.px - g.cx) / kx;           // تبقى النقطة تحت المؤشر
+  cam.panY = my + (g.py - g.cy) / ky;
+  userMovedCam = true;
+  interact();
+}
+function zoomCenter(factor) {
+  const canvas = activeCanvas(), rect = canvas.getBoundingClientRect();
+  if (effectiveView() === "3d") {
+    cam.dist = Math.max(2.5, Math.min(60, cam.dist / factor));
+    userMovedCam = true; interact(); return;
+  }
+  const cx = effectiveView() === "split" ? rect.left + rect.width * 3 / 4
+                                         : rect.left + rect.width / 2;
+  zoom2dAt(canvas, cx, rect.top + rect.height / 2, factor);
+}
+$("zoomIn").addEventListener("click", () => zoomCenter(1.25));
+$("zoomOut").addEventListener("click", () => zoomCenter(1 / 1.25));
 let drag = null;
 for (const canvas of [glCanvas, wgpuCanvas]) {
+  const pointers = new Map();   // قرص بإصبعين
+  let pinch = null;
   canvas.addEventListener("pointerdown", e => {
-    // في المنقسم: النصف الأيمن 2D (تحريك) والأيسر 3D (تدوير)
-    const rect = canvas.getBoundingClientRect();
-    drag = { x: e.clientX, y: e.clientY,
-             mode2d: effectiveView() === "2d" ||
-               (effectiveView() === "split" && e.clientX - rect.left > rect.width / 2) };
     canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     userMovedCam = true;
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y),
+                midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2 };
+      drag = null;
+    } else if (pointers.size === 1) {
+      const mode2d = in2dPanel(canvas, e.clientX);
+      let mode = mode2d ? "pan" : "orbit";
+      if (mode2d) {
+        // سحب محور بعينه يكبّره وحده كـGeoGebra (الأصل ثابت أثناء السحب)
+        const g = panelGeom(canvas, e.clientX, e.clientY);
+        const x0 = g.cx - cam.panX * g.kx, y0 = g.cy + cam.panY * g.ky;
+        const grab = e.pointerType === "touch" ? 14 : 9;
+        if (Math.abs(g.py - y0) <= grab && Math.abs(g.px - x0) > grab) mode = "axisX";
+        else if (Math.abs(g.px - x0) <= grab && Math.abs(g.py - y0) > grab) mode = "axisY";
+      }
+      drag = { x: e.clientX, y: e.clientY, mode };
+    }
     interact();
   });
   canvas.addEventListener("pointermove", e => {
-    if (!drag) return;
+    if (pointers.has(e.pointerId))
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pointers.size >= 2) {
+      const [a, b] = [...pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+      if (in2dPanel(canvas, midX)) {
+        // تحريك بمنتصف الإصبعين أولًا ثم تكبير حوله بنسبة القرص
+        const g = panelGeom(canvas, midX, midY);
+        cam.panX -= (midX - pinch.midX) / g.kx;
+        cam.panY += (midY - pinch.midY) / g.ky;
+        if (pinch.dist > 0) zoom2dAt(canvas, midX, midY, dist / pinch.dist);
+      } else {
+        cam.yaw -= (midX - pinch.midX) * 0.008;
+        cam.pitch = Math.max(-1.35, Math.min(1.35,
+          cam.pitch + (midY - pinch.midY) * 0.008));
+        if (pinch.dist > 0)
+          cam.dist = Math.max(2.5, Math.min(60, cam.dist * pinch.dist / dist));
+      }
+      pinch = { dist, midX, midY };
+      interact();
+      return;
+    }
+    if (!drag) {
+      // مؤشر سحب المحور كما في GeoGebra
+      if (e.pointerType === "mouse" && in2dPanel(canvas, e.clientX)) {
+        const g = panelGeom(canvas, e.clientX, e.clientY);
+        const x0 = g.cx - cam.panX * g.kx, y0 = g.cy + cam.panY * g.ky;
+        canvas.style.cursor =
+          Math.abs(g.py - y0) <= 9 && Math.abs(g.px - x0) > 9 ? "ew-resize" :
+          Math.abs(g.px - x0) <= 9 && Math.abs(g.py - y0) > 9 ? "ns-resize" : "grab";
+      }
+      return;
+    }
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    if (drag.mode2d) {
-      // تحريك مسطّح Pan بلا دوران: المحتوى يتبع المؤشر بمقياس اللوحة
-      // الفعلية (في المنقسم نصف العرض) حتى يطابق المؤشر النقطة تمامًا
-      const panelW = effectiveView() === "split"
-        ? canvas.clientWidth / 2 : canvas.clientWidth;
-      const k = cam.scale / Math.min(panelW, canvas.clientHeight);
-      cam.panX -= dx * k;
-      cam.panY += dy * k;
+    if (drag.mode === "pan") {
+      // تحريك مسطّح Pan بلا دوران: المحتوى يتبع المؤشر ١:١ بمقياس كل محور
+      const g = panelGeom(canvas, e.clientX, e.clientY);
+      cam.panX -= dx / g.kx;
+      cam.panY += dy / g.ky;
+    } else if (drag.mode === "axisX" || drag.mode === "axisY") {
+      // سحب المحور: يمينًا/لأعلى يكبّر وحدات ذلك المحور، والأصل ثابت
+      const g = panelGeom(canvas, e.clientX, e.clientY);
+      const x0 = g.rect.left + g.cx - cam.panX * g.kx;
+      const y0 = g.rect.top + g.cy + cam.panY * g.ky;
+      if (drag.mode === "axisX")
+        zoom2dAt(canvas, x0, e.clientY, Math.exp(dx * 0.005), "x");
+      else
+        zoom2dAt(canvas, e.clientX, y0, Math.exp(-dy * 0.005), "y");
     } else {
       cam.yaw -= dx * 0.008;
       cam.pitch = Math.max(-1.35, Math.min(1.35, cam.pitch + dy * 0.008));
@@ -625,27 +747,40 @@ for (const canvas of [glCanvas, wgpuCanvas]) {
     drag.x = e.clientX; drag.y = e.clientY;
     interact();
   });
-  canvas.addEventListener("pointerup", () => { drag = null; interact(); });
+  const endPointer = e => {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinch = null;
+    if (pointers.size === 1) {
+      // إصبع باقٍ بعد القرص: أعد مرساة السحب حتى لا يقفز العرض
+      const [p] = [...pointers.values()];
+      drag = { x: p.x, y: p.y, mode: in2dPanel(canvas, p.x) ? "pan" : "orbit" };
+    } else if (pointers.size === 0) drag = null;
+    interact();
+  };
+  canvas.addEventListener("pointerup", endPointer);
+  canvas.addEventListener("pointercancel", endPointer);
+  canvas.addEventListener("dblclick", e => {
+    e.preventDefault();
+    const factor = e.shiftKey ? 1 / 1.5 : 1.5;
+    if (in2dPanel(canvas, e.clientX)) zoom2dAt(canvas, e.clientX, e.clientY, factor);
+    else { cam.dist = Math.max(2.5, Math.min(60, cam.dist / factor));
+           userMovedCam = true; interact(); }
+  });
   canvas.addEventListener("wheel", e => {
     e.preventDefault();
-    userMovedCam = true;
-    interact();
-    const rect = canvas.getBoundingClientRect();
-    const mode2d = effectiveView() === "2d" ||
-      (effectiveView() === "split" && e.clientX - rect.left > rect.width / 2);
-    if (mode2d) {
-      // تقريب حول المؤشر: النقطة الرياضية تحته تبقى تحته بعد التقريب
-      const panelW = effectiveView() === "split" ? rect.width / 2 : rect.width;
-      const cx = effectiveView() === "split" ? rect.width * 3 / 4 : rect.width / 2;
-      const px = e.clientX - rect.left - cx, py = e.clientY - rect.top - rect.height / 2;
-      const oldK = Math.min(panelW, rect.height) / cam.scale;
-      cam.scale = Math.max(2, Math.min(40, cam.scale * (e.deltaY > 0 ? 1.1 : 0.9)));
-      const newK = Math.min(panelW, rect.height) / cam.scale;
-      cam.panX += px / oldK - px / newK;
-      cam.panY -= py / oldK - py / newK;
+    // تطبيع deltaMode: سطور/صفحات لوحات اللمس والفأرات المختلفة إلى بكسل
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+    const delta = e.deltaY * unit;
+    // Ctrl+عجلة هو قرص لوحة اللمس في المتصفحات: حساسية أعلى كـGeoGebra
+    const factor = Math.max(0.5, Math.min(2,
+      Math.exp(-delta * (e.ctrlKey || e.metaKey ? 0.01 : 0.0016))));
+    if (in2dPanel(canvas, e.clientX))
+      zoom2dAt(canvas, e.clientX, e.clientY, factor,
+               e.shiftKey ? "x" : e.altKey ? "y" : "both");
+    else {
+      cam.dist = Math.max(2.5, Math.min(60, cam.dist / factor));
+      userMovedCam = true; interact();
     }
-    else
-      cam.dist = Math.max(5, Math.min(30, cam.dist * (e.deltaY > 0 ? 1.1 : 0.9)));
   }, { passive: false });
 }
 
@@ -723,7 +858,7 @@ function fmtAxis(v, digits = 3) {
   const raw = String(Math.round(v * 10 ** digits) / 10 ** digits);
   if (displayMode() !== "hindi") return raw;
   return raw.replace(/[0-9]/g, d => "٠١٢٣٤٥٦٧٨٩"[d])
-            .replace(".", "٫").replace("-", "−");
+            .replace(".", "٫");
 }
 $("axisDigits").addEventListener("change", () => {
   localStorage.setItem("tibyan-axis-digits", $("axisDigits").value);
@@ -738,6 +873,32 @@ $("displayMode").addEventListener("change", () => {
   requestRender(); if (backend === "png") run();
 });
 // أرقام تدريج محوري س/ص في منظور 2D (طبقة DOM فوق اللوحة، تتبع التحريك والتقريب)
+// السالب يُرسم خطًا مقابل منتصف الرقم تمامًا، لا حرفًا من خط بديل منخفضًا
+// عن الرقم (U+2212 غير موجود في Noto Sans Arabic). align: center | left
+// وy هو خط الأساس كما في fillText.
+function drawAxisLabel(ctx, text, x, y, align, labelPx) {
+  const neg = text.startsWith("-");
+  const digits = neg ? text.slice(1) : text;
+  const signW = neg ? labelPx * 0.62 : 0, gap = neg ? labelPx * 0.16 : 0;
+  const digitsW = ctx.measureText(digits).width;
+  const total = signW + gap + digitsW;
+  const left = align === "center" ? x - total / 2 : x;
+  if (neg) {
+    // منتصف الرقم المشرقي ≈ ٠٫٣٤em فوق خط الأساس (ارتفاعه ٠٫٦٨em)
+    const midY = y - labelPx * 0.34;
+    ctx.save();
+    ctx.strokeStyle = ctx.fillStyle;
+    ctx.lineWidth = Math.max(1.3, labelPx * 0.11);
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(left + labelPx * 0.06, midY);
+    ctx.lineTo(left + signW - labelPx * 0.06, midY);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.textAlign = "left";
+  ctx.fillText(digits, left + signW + gap, y);
+}
 function drawLabels() {
   const cv = $("labels"), canvas = activeCanvas();
   if ((effectiveView() !== "2d" && effectiveView() !== "split")
@@ -756,31 +917,35 @@ function drawLabels() {
   ctx.clearRect(0, 0, w, h);
   const split = effectiveView() === "split";
   const panelW = split ? w / 2 : w, panelX = split ? w / 2 : 0;
-  const minDim = Math.min(panelW, h), k = minDim / cam.scale;   // بكسل لكل وحدة
-  const rawStep = 50 / k;                                   // خطوة لطيفة ~50px تطابق شبكة الشيدر
-  const pow = Math.pow(10, Math.floor(Math.log10(rawStep)));
-  const step = [1, 2, 5, 10].map(m => m * pow).find(v => v >= rawStep) || 10 * pow;
+  const minDim = Math.min(panelW, h);
+  const kx = minDim / cam.scaleX, ky = minDim / cam.scaleY;  // بكسل لكل وحدة
+  const niceStep = k => {                  // خطوة لطيفة ~50px تطابق شبكة الشيدر
+    const raw = 50 / k, pow = Math.pow(10, Math.floor(Math.log10(raw)));
+    return [1, 2, 5, 10].map(m => m * pow).find(v => v >= raw) || 10 * pow;
+  };
+  const stepX = niceStep(kx), stepY = niceStep(ky);
   const fmt = v => fmtAxis(v);
   const labelPx = Math.max(11, Math.min(13, panelW / 55)); // حجم GeoGebra ملائم للشاشة
   ctx.font = `600 ${labelPx}px 'Noto Sans Arabic', 'Segoe UI', Tahoma, sans-serif`;
   ctx.fillStyle = theme === "light" ? "#26324f" : "#c7d2f2";
-  const x0 = panelX + panelW / 2 - cam.panX * k, y0 = h / 2 + cam.panY * k;  // موضع الأصل
-  ctx.textAlign = "center";
-  for (let v = Math.ceil((cam.panX - panelW / 2 / k) / step) * step;
-       v <= cam.panX + panelW / 2 / k; v += step) {
-    if (Math.abs(v) < step / 2) continue;
-    ctx.fillText(fmt(v), x0 + v * k, Math.min(h - 4, Math.max(13, y0 + 15)));
+  const x0 = panelX + panelW / 2 - cam.panX * kx, y0 = h / 2 + cam.panY * ky;  // موضع الأصل
+  // أرقام محور س: فجوة واضحة تحت المحور وشرطته كـGeoGebra، لا لاصقة به
+  const xLabelY = Math.min(h - 4, Math.max(labelPx + 2, y0 + labelPx + 8));
+  for (let v = Math.ceil((cam.panX - panelW / 2 / kx) / stepX) * stepX;
+       v <= cam.panX + panelW / 2 / kx; v += stepX) {
+    if (Math.abs(v) < stepX / 2) continue;
+    drawAxisLabel(ctx, fmt(v), x0 + v * kx, xLabelY, "center", labelPx);
   }
-  ctx.textAlign = "left";
-  for (let v = Math.ceil((cam.panY - h / 2 / k) / step) * step;
-       v <= cam.panY + h / 2 / k; v += step) {
-    if (Math.abs(v) < step / 2) continue;
-    ctx.fillText(fmt(v), Math.min(w - 34, Math.max(panelX + 6, x0 + 8)), y0 - v * k + 4);
+  for (let v = Math.ceil((cam.panY - h / 2 / ky) / stepY) * stepY;
+       v <= cam.panY + h / 2 / ky; v += stepY) {
+    if (Math.abs(v) < stepY / 2) continue;
+    drawAxisLabel(ctx, fmt(v),
+      Math.min(w - 34, Math.max(panelX + 6, x0 + 11)),
+      y0 - v * ky + labelPx * 0.34, "left", labelPx);
   }
   // صفر عند نقطة الأصل + رأسا سهم المحورين
-  ctx.textAlign = "center";
   if (x0 >= panelX && x0 <= w && y0 >= 0 && y0 <= h)
-    ctx.fillText(fmt(0), x0 - 9, Math.min(h - 4, y0 + 15));
+    drawAxisLabel(ctx, fmt(0), x0 - 9, xLabelY, "center", labelPx);
   ctx.fillStyle = theme === "light" ? "#26324f" : "#c7d2f2";
   if (y0 >= 0 && y0 <= h) {
     ctx.beginPath();
@@ -929,8 +1094,9 @@ for (const canvas of [glCanvas, wgpuCanvas]) {
     if (!in2d) { $("coord").style.display = "none"; return; }
     const w = eff === "split" ? rect.width / 2 : rect.width;
     const cx = eff === "split" ? rect.width * 3 / 4 : rect.width / 2;
-    const k = Math.min(w, rect.height) / cam.scale;
-    const x = cam.panX + (px - cx) / k, y = cam.panY - (py - rect.height / 2) / k;
+    const minDim = Math.min(w, rect.height);
+    const x = cam.panX + (px - cx) / (minDim / cam.scaleX),
+          y = cam.panY - (py - rect.height / 2) / (minDim / cam.scaleY);
     const fmt = v => fmtAxis(v, 2);
     $("coord").textContent = (displayMode() === "latin" ? "(x, y) = (" : "(س، ص) = (") + fmt(x) + "، " + fmt(y) + ")";
     $("coord").style.display = "block";
