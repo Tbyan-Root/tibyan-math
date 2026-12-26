@@ -1185,12 +1185,14 @@ struct Scene {
     drawn: Vec<Drawn>,
     sliders: Vec<SliderDef>,
     show_axes: bool,
+    /// أرقام تدريج المحاور مشرقية (٠١٢٣) افتراضيًا كخصائص GeoGebra، أو غربية
+    axis_eastern: bool,
     /// منظور يدوي من الواجهة: None تلقائي، وإلا 2D/3D/منقسم
     view_override: Option<ViewKind>,
 }
 impl Default for Scene {
     fn default() -> Self {
-        Scene { drawn: Vec::new(), sliders: Vec::new(), show_axes: true,
+        Scene { drawn: Vec::new(), sliders: Vec::new(), show_axes: true, axis_eastern: true,
                 view_override: None }
     }
 }
@@ -1446,7 +1448,7 @@ impl Interp {
                 self.vars.insert("الزوايا_بالدرجات".to_string(),
                     Value::Num(if *deg { 1.0 } else { 0.0 }));
             }
-            Stmt::DigitMode(eastern) => { self.digits_eastern = *eastern; }
+            Stmt::DigitMode(eastern) => { self.digits_eastern = *eastern; self.scene.axis_eastern = *eastern; }
             Stmt::Assign(name, e) => {
                 let v = self.eval(e)?;
                 self.vars.insert(name.clone(), v);
@@ -3110,8 +3112,22 @@ impl Canvas {
             } else if ch == '.' || ch == '٫' {
                 self.blend(cx + 2, y + 9, c, 0.9);
                 cx += 5;
-            } else if let Some(d) = ch.to_digit(10) {
-                for (row, line) in GLYPHS[d as usize].iter().enumerate() {
+            } else if let Some(d) = digit_val(ch) {
+                // أشكال مشرقية مميزة (٠١٢٣٤٥٦٧٨٩) لا مجرد قيم غربية الشكل
+                const EASTERN: [[&str; 5]; 10] = [
+                    [".#.", "#.#", "#.#", "#.#", ".#."],
+                    [".#.", "##.", ".#.", ".#.", "###"],
+                    ["#.#", "...", ".##", "#..", "###"],
+                    ["###", "...", ".##", "#..", "###"],
+                    [".##", "#..", "###", "..#", "##."],
+                    ["###", "#.#", "#.#", "#.#", "###"],
+                    [".##", "#..", "##.", "#.#", ".#."],
+                    ["#.#", "#.#", ".#.", ".#.", ".#."],
+                    [".#.", ".#.", "#.#", "#.#", "#.#"],
+                    [".#.", "#.#", ".##", "..#", "##."],
+                ];
+                let glyphs = if ('٠'..='٩').contains(&ch) { &EASTERN } else { &GLYPHS };
+                for (row, line) in glyphs[d as usize].iter().enumerate() {
                     for (col, cell) in line.chars().enumerate() {
                         if cell == '#' {
                             for sy in 0..2 { for sx in 0..2 {
@@ -3515,16 +3531,18 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
         // أرقام تدريج كاملة على المحورين وصفر عند نقطة الأصل
         let label_c = [45, 52, 70];
         let (x0, y0) = to_px(0.0, 0.0);
+        let eastern = scene.axis_eastern;
         let fmt = |v: f64| -> String {
-            if (v - v.round()).abs() < 1e-9 { format!("{}", v.round() as i64) }
-            else { format!("{:.2}", v).trim_end_matches('0').trim_end_matches('.').to_string() }
+            let raw = if (v - v.round()).abs() < 1e-9 { format!("{}", v.round() as i64) }
+                else { format!("{:.2}", v).trim_end_matches('0').trim_end_matches('.').to_string() };
+            localize_digits(&raw, eastern)
         };
         let mut v = ((bcx - half_x) / major).ceil() * major;
         while v <= bcx + half_x {
             if v.abs() > major * 0.01 {
                 let (x, _) = to_px(v, 0.0);
                 let t = fmt(v);
-                let tw = t.len() as i32 * 8;
+                let tw = t.chars().count() as i32 * 8;
                 let ly = (y0 as i32 + 8).clamp(oy as i32 + 2, (oy + h) as i32 - 14);
                 cv.digit((x as i32 - tw / 2).clamp(ox as i32 + 2, (ox + w) as i32 - tw - 2),
                          ly, &t, label_c);
@@ -3536,7 +3554,7 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
             if v.abs() > major * 0.01 {
                 let (_, y) = to_px(0.0, v);
                 let t = fmt(v);
-                let tw = t.len() as i32 * 8;
+                let tw = t.chars().count() as i32 * 8;
                 let lx = (x0 as i32 + 8).clamp(ox as i32 + 2, (ox + w) as i32 - tw - 2);
                 cv.digit(lx, (y as i32 - 5).clamp(oy as i32 + 2, (oy + h) as i32 - 14),
                          &t, label_c);
@@ -3545,7 +3563,7 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
         }
         cv.digit((x0 as i32 - 14).clamp(ox as i32 + 2, (ox + w) as i32 - 12),
                  (y0 as i32 + 8).clamp(oy as i32 + 2, (oy + h) as i32 - 14),
-                 "0", label_c);
+                 if eastern { "٠" } else { "0" }, label_c);
     }
 }
 
@@ -4969,7 +4987,7 @@ float sdPyramid(vec3 p, float r, float h, float n) {{
     vec3 apex = vec3(0.0, 0.0, h / 2.0);
     float dist = 1e9;
     bool inside = p.z >= -h / 2.0;
-    vec3 centroid = vec3(0.0, 0.0, -h / 6.0);
+    vec3 pyrCenter = vec3(0.0, 0.0, -h / 6.0);
     for (int k = 0; k < 64; k++) {{
         if (float(k) >= n) break;
         vec3 a = pyrVertex(float(k), n, r, h);
@@ -4977,7 +4995,7 @@ float sdPyramid(vec3 p, float r, float h, float n) {{
         dist = min(dist, sdTriangle(p, a, b, apex));
         vec3 normal = cross(b - a, apex - a);
         vec3 faceC = (a + b + apex) / 3.0;
-        if (dot(faceC - centroid, normal) < 0.0) normal = -normal;
+        if (dot(faceC - pyrCenter, normal) < 0.0) normal = -normal;
         if (dot(p - a, normal) / max(length(normal), 1e-9) > 0.0) inside = false;
         if (k >= 1 && float(k) < n - 1.0) {{
             dist = min(dist, sdTriangle(p, pyrVertex(0.0, n, r, h), a, b));
@@ -5300,7 +5318,7 @@ fn sdPyramid(p: vec3<f32>, r: f32, h: f32, n: f32) -> f32 {{
     let apex = vec3<f32>(0.0, 0.0, h / 2.0);
     var dist = 1e9;
     var inside = p.z >= -h / 2.0;
-    let centroid = vec3<f32>(0.0, 0.0, -h / 6.0);
+    let pyrCenter = vec3<f32>(0.0, 0.0, -h / 6.0);
     for (var k = 0; k < 64; k++) {{
         if (f32(k) >= n) {{ break; }}
         let a = pyrVertex(f32(k), n, r, h);
@@ -5308,7 +5326,7 @@ fn sdPyramid(p: vec3<f32>, r: f32, h: f32, n: f32) -> f32 {{
         dist = min(dist, sdTriangle(p, a, b, apex));
         var normal = cross(b - a, apex - a);
         let faceC = (a + b + apex) / 3.0;
-        if (dot(faceC - centroid, normal) < 0.0) {{ normal = -normal; }}
+        if (dot(faceC - pyrCenter, normal) < 0.0) {{ normal = -normal; }}
         if (dot(p - a, normal) / max(length(normal), 1e-9) > 0.0) {{ inside = false; }}
         if (k >= 1 && f32(k) < n - 1.0) {{
             dist = min(dist, sdTriangle(p, pyrVertex(0.0, n, r, h), a, b));
@@ -5955,14 +5973,9 @@ fn scene_svg(scene: &Scene) -> Result<String, String> {
     }
     // شرطات وأرقام عند كل خطوة كبرى
     let label = |v: f64| -> String {
-        if (v - v.round()).abs() < 1e-9 { eastern_num(v.round() as i32) }
-        else {
-            format!("{v:.2}").trim_end_matches('0').trim_end_matches('.')
-                .chars().map(|c| match c {
-                    '0'..='9' => char::from_u32('٠' as u32 + c as u32 - '0' as u32).unwrap(),
-                    '-' => '−', '.' => '٫', _ => c,
-                }).collect()
-        }
+        let raw = if (v - v.round()).abs() < 1e-9 { format!("{}", v.round() as i64) }
+            else { format!("{v:.2}").trim_end_matches('0').trim_end_matches('.').to_string() };
+        if scene.axis_eastern { localize_digits(&raw, true).replace('-', "−") } else { raw }
     };
     let mut tx = (x_lo / major).ceil() * major;
     while tx <= x_hi {
@@ -6180,6 +6193,9 @@ fn run_source_params(src: &str, overrides: &HashMap<String, f64>) -> Result<Inte
         }
     }
     interp.run(&stmts)?;
+    if let Some(a) = overrides.get("@axisdigits") {
+        interp.scene.axis_eastern = *a > 0.5;
+    }
     Ok(interp)
 }
 
@@ -6336,6 +6352,7 @@ mod tests {
         assert!(sh.contains("sceneSDF") && sh.contains("render2D") && sh.contains("render3D"));
         assert!(sh.contains("sin(P.x)") && sh.contains("cos(P.y)"));
         assert!(sh.contains("tpow(P.x, 2.0)"));
+        assert!(!sh.contains("centroid")); // كلمة محجوزة في GLSL ES 3.00
         // دالة غير مدمجة في معادلة: خطأ واضح لا شيدر مكسور
         let it2 = eval_src("ارسم ص = دالة_مجهولة(س)\n");
         assert!(scene_glsl(&it2.scene).is_err());
@@ -6357,6 +6374,7 @@ mod tests {
         assert!(!sh.contains("gl_FragCoord") && !sh.contains("#version"));
         assert!(!sh.contains("vec3(") && !sh.contains("vec4(")); // vecN<f32> فقط
         assert!(!sh.contains("fwidth")); // ممنوع خارج التدفق الموحّد في WGSL
+        assert!(!sh.contains("centroid"));
         // دالة غير مدمجة: نفس خطأ GLSL الواضح، فتسقط الصفحة لـ PNG
         let it2 = eval_src("ارسم ص = دالة_مجهولة(س)\n");
         assert!(scene_wgsl(&it2.scene).is_err());
@@ -6825,6 +6843,28 @@ mod tests {
         // لا رسم ثنائي => خطأ عربي واضح
         let it = eval_src("ارسم كرة(٢)\n");
         assert!(scene_svg(&it.scene).err().unwrap().contains("SVG"));
+    }
+
+    #[test]
+    fn axis_numbers_eastern_by_default_like_geogebra() {
+        // خاصية أرقام المحاور: مشرقية افتراضيًا في SVG وPNG، وغربية عند الطلب
+        let it = eval_src("ارسم ص = س²\n");
+        assert!(it.scene.axis_eastern);
+        let svg = scene_svg(&it.scene).unwrap();
+        assert!(svg.contains(">٥<") && svg.contains(">٠<") || svg.contains('٥'));
+        let mut ov = HashMap::new();
+        ov.insert("@axisdigits".to_string(), 0.0);
+        let it = run_source_params("ارسم ص = س²\n", &ov).unwrap();
+        assert!(!it.scene.axis_eastern);
+        let svg = scene_svg(&it.scene).unwrap();
+        assert!(svg.contains(">5<") && !svg.contains('٥'));
+        // في الكود: «الأرقام غربية» تقلب المحاور أيضًا
+        let it = eval_src("الأرقام غربية\nارسم ص = س²\n");
+        assert!(!it.scene.axis_eastern);
+        // PNG: أشكال مشرقية تختلف بكسلاتها عن الغربية
+        let east = render_scene(&eval_src("ارسم ص = س²\n").scene).px;
+        let west = render_scene(&it.scene).px;
+        assert_ne!(east, west);
     }
 
     #[test]
