@@ -73,13 +73,14 @@ fn suggest<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<
 /// أسماء مدمجة تصلح مرشحات لاقتراح التصحيح.
 const BUILTIN_NAMES: &[&str] = &[
     "ارسم", "معادله", "منزلق", "داله", "ارجع", "اطبع", "اذا", "والا", "لكل",
-    "طالما", "بلون", "عند", "درجه", "درجات", "راديان", "طرح", "اتحاد", "تقاطع",
+    "طالما", "بلون", "عند", "درجه", "درجات", "راديان", "طرح", "فرق", "اتحاد", "تقاطع",
     "جا", "جتا", "ظا", "قا", "قتا", "ظتا", "قوس_جا", "قوس_جتا", "قوس_ظا",
     "جذر", "لو", "لو_ه", "مطلق", "مقياس",
     "كره", "مكعب", "اسطوانه", "مخروط", "طورس", "حلقه", "زمن", "يساوي", "صح", "خطا",
     "احمر", "ازرق", "اخضر", "ذهبي", "سماوي", "وردي", "برتقالي", "بنفسجي",
     // مكتبات المرحلة 2 بمصطلحات منهج الرياضيات المصري
-    "مساحه", "محيط", "حجم", "مساحه_سطحيه", "مسافه", "نقطه", "قطعه_مستقيمه",
+    "مساحه", "محيط", "حجم", "مساحه_سطحيه", "مساحه_جانبيه", "مساحه_كليه",
+    "المساحه_الجانبيه", "المساحه_الكليه", "مسافه", "نقطه", "قطعه_مستقيمه",
     "شعاع", "مثلث", "مضلع_منتظم", "دايره", "منشور", "هرم", "سهم", "شفافيه", "مقطع",
     "مربع", "مستطيل", "متوازي_اضلاع", "معين", "شبه_منحرف", "متوازي_مستطيلات",
     "خط_مستقيم", "عاملي", "مميز", "حل_معادله_تربيعيه", "القانون_العام",
@@ -667,7 +668,8 @@ impl Parser {
     fn parse_bool_solid(&mut self) -> Result<Expr, String> {
         let mut lhs = self.parse_add()?;
         loop {
-            let op = if self.is_kw("طرح") { "طرح" }
+            // «فرق» مرادف مدرسي لعملية «طرح» البوليانية (فرق مجموعتين/مجسمين)
+            let op = if self.is_kw("طرح") || self.is_kw("فرق") { "طرح" }
                 else if self.is_kw("اتحاد") { "اتحاد" }
                 else if self.is_kw("تقاطع") { "تقاطع" }
                 else { break };
@@ -699,7 +701,7 @@ impl Parser {
         match self.peek() {
             Tok::Num(_) | Tok::Str(_) => true,
             Tok::Sym(s) => s == "(",
-            Tok::Ident(n) => !["و", "او", "في", "عند", "بلون", "طرح", "اتحاد",
+            Tok::Ident(n) => !["و", "او", "في", "عند", "بلون", "طرح", "فرق", "اتحاد",
                                "تقاطع", "درجه", "اذا", "والا", "لكل", "طالما",
                                "يساوي", "معادله", "ارسم", "اطبع", "ارجع", "داله",
                                "حيث", "منزلق", "خطوه", "درجات", "راديان", "الزوايا", "الارقام"].contains(&n.as_str()),
@@ -1633,33 +1635,43 @@ fn regular_base(n: usize, r: f64) -> (f64, f64) {
      2.0 * nf * r * (std::f64::consts::PI / nf).sin())
 }
 
-/// قياس مجسّم: (الحجم، المساحة السطحية) — None لما لا صيغة مغلقة له
-fn solid_measure(s: &Solid) -> Option<(f64, f64)> {
+/// قياس مجسّم بمصطلحات منهج مصر: (الحجم، المساحة الكلية، المساحة الجانبية).
+/// الكلية = الجانبية + مساحتا القاعدتين (للمخروط/الهرم: + مساحة القاعدة)،
+/// و«المساحة السطحية» مرادف للكلية. الجانبية None للكرة والحلقة إذ لا
+/// أوجه جانبية لهما في المنهج — رسالة عربية واضحة بدل رقم مخترع.
+fn solid_measure(s: &Solid) -> Option<(f64, f64, Option<f64>)> {
     use std::f64::consts::PI;
     Some(match s {
         Solid::Sphere(r) => { let r = r.val();
-            (4.0 / 3.0 * PI * r.powi(3), 4.0 * PI * r * r) }
+            (4.0 / 3.0 * PI * r.powi(3), 4.0 * PI * r * r, None) }
+        // متوازي مستطيلات/مكعب: الارتفاع هو البعد الثالث (على محور ع)
         Solid::Cube(x, y, z) => { let (x, y, z) = (x.val(), y.val(), z.val());
-            (x * y * z, 2.0 * (x * y + y * z + z * x)) }
+            (x * y * z, 2.0 * (x * y + y * z + z * x), Some(2.0 * (x + y) * z)) }
+        // أسطوانة قائمة: الجانبية ٢ط نق ع، والكلية ٢ط نق (نق + ع)
         Solid::Cylinder(r, h) => { let (r, h) = (r.val(), h.val());
-            (PI * r * r * h, 2.0 * PI * r * (r + h)) }
+            (PI * r * r * h, 2.0 * PI * r * (r + h), Some(2.0 * PI * r * h)) }
+        // مخروط قائم: الجانبية ط نق ل (ل طول الراسم)، والكلية ط نق (نق + ل)
         Solid::Cone(r, h) => { let (r, h) = (r.val(), h.val());
-            (PI * r * r * h / 3.0, PI * r * (r + (r * r + h * h).sqrt())) }
+            let slant = (r * r + h * h).sqrt();
+            (PI * r * r * h / 3.0, PI * r * (r + slant), Some(PI * r * slant)) }
         Solid::Torus(big, small) => { let (big, small) = (big.val(), small.val());
-            (2.0 * PI * PI * big * small * small, 4.0 * PI * PI * big * small) }
+            (2.0 * PI * PI * big * small * small, 4.0 * PI * PI * big * small, None) }
+        // منشور قائم: الجانبية محيط القاعدة × الارتفاع
         Solid::Prism(n, r, h) => { let (base, per) = regular_base(*n, r.val());
-            (base * h.val(), 2.0 * base + per * h.val()) }
+            (base * h.val(), 2.0 * base + per * h.val(), Some(per * h.val())) }
+        // هرم منتظم: الجانبية نصف محيط القاعدة × طول الراسم (الارتفاع الجانبي)
         Solid::Pyramid(n, r, h) => {
             let (base, per) = regular_base(*n, r.val());
             let apothem = r.val() * (PI / *n as f64).cos();
             let slant = (h.val().powi(2) + apothem.powi(2)).sqrt();
-            (base * h.val() / 3.0, base + 0.5 * per * slant)
+            (base * h.val() / 3.0, base + 0.5 * per * slant, Some(0.5 * per * slant))
         }
         Solid::Translate(c, _) | Solid::Rotate(c, ..) | Solid::Colored(c, _)
         | Solid::Transparent(c, _) | Solid::Section(c, ..)
         | Solid::Reflect(c, _) => solid_measure(c)?,
-        Solid::Scale(c, f) => { let (v, a) = solid_measure(c)?;
-            let f = f.val(); (v * f.abs().powi(3), a * f * f) }
+        Solid::Scale(c, f) => { let (v, a, lat) = solid_measure(c)?;
+            let f = f.val();
+            (v * f.abs().powi(3), a * f * f, lat.map(|l| l * f * f)) }
         Solid::Arrow(..) | Solid::Boolean(..) => return None,
     })
 }
@@ -2082,15 +2094,25 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                 })),
                 "اس" | "اسي" | "exp" => { need(1)?; Ok(Value::Num(nums[0].exp())) }
                 // ===== مكتبة «هندسة»: قياس وأدوات مدرسية =====
-                "مساحه" | "محيط" | "حجم" | "مساحه_سطحيه" | "المساحه_السطحيه" => {
+                "مساحه" | "محيط" | "حجم" | "مساحه_سطحيه" | "المساحه_السطحيه"
+                | "مساحه_جانبيه" | "المساحه_الجانبيه"
+                | "مساحه_كليه" | "المساحه_الكليه" => {
                     let v = vals.first().ok_or("معامل مفقود")?;
+                    let lateral = matches!(name.as_str(),
+                        "مساحه_جانبيه" | "المساحه_الجانبيه");
                     let (area, per, vol, surf) = match v {
                         Value::Solid(s) => {
-                            let (vol, surf) = solid_measure(s).ok_or(
+                            let (vol, surf, lat) = solid_measure(s).ok_or(
                                 "لا صيغة قياس مغلقة لهذا المجسّم (بوليان/سهم)")?;
+                            let surf = if lateral {
+                                lat.ok_or("لا مساحة جانبية لهذا المجسّم في المنهج                                             (الكرة والحلقة)؛ استخدم مساحة_كلية")?
+                            } else { surf };
                             (surf, 0.0, vol, surf)
                         }
                         Value::Shape(s) => {
+                            if lateral {
+                                return Err("المساحة الجانبية للمجسمات فقط".into());
+                            }
                             let (area, per) = shape_measure(s).ok_or(
                                 "لا مساحة/محيط لهذا الشكل")?;
                             (area, per, 0.0, area)
@@ -2579,10 +2601,17 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                         .ok_or("لا مساحة/محيط لهذا الشكل")?;
                     return Ok(Value::Num(if name == "مساحه" { area } else { per }));
                 }
-                (Value::Solid(s), "حجم" | "مساحه_سطحيه" | "مساحه") => {
-                    let (vol, surf) = solid_measure(s)
+                (Value::Solid(s), "حجم" | "مساحه_سطحيه" | "مساحه"
+                    | "مساحه_جانبيه" | "المساحه_الجانبيه"
+                    | "مساحه_كليه" | "المساحه_الكليه") => {
+                    let (vol, surf, lat) = solid_measure(s)
                         .ok_or("لا صيغة قياس مغلقة لهذا المجسّم")?;
-                    return Ok(Value::Num(if name == "حجم" { vol } else { surf }));
+                    return Ok(Value::Num(match name.as_str() {
+                        "حجم" => vol,
+                        "مساحه_جانبيه" | "المساحه_الجانبيه" => lat.ok_or(
+                            "لا مساحة جانبية لهذا المجسّم في المنهج                              (الكرة والحلقة)؛ استخدم مساحة_كلية")?,
+                        _ => surf,
+                    }));
                 }
                 _ => {}
             }
@@ -4331,6 +4360,454 @@ fn write_png(cv: &Canvas, path: &str) -> Result<(), String> {
     fs::write(path, png_bytes(cv)).map_err(|e| format!("تعذّرت كتابة {}: {}", path, e))
 }
 
+// ============================== التصدير: STL وSVG ==============================
+// المرحلة 4: تصدير ملموس لمعامل المدارس وأوراق الامتحانات، من النواة نفسها
+// (std فقط) فيعمل في التنفيذي والمتصفح (WASM) معًا.
+
+/// حقل المسافة/الإشارة لمشهد ثلاثي: سالب داخل المجسّم، موجب خارجه.
+/// يجمع المجسمات (SDF) والمعادلات الضمنية الثلاثية (قيمتها نفسها إشارة).
+fn scene_field_3d(scene: &Scene, p: [f64; 3]) -> f64 {
+    let mut d = f64::INFINITY;
+    for drawn in &scene.drawn {
+        match drawn {
+            Drawn::Solid(solid, color) => {
+                d = d.min(sdf_solid(solid, p, *color).0);
+            }
+            Drawn::Implicit3D { expr, env, .. } => {
+                let v = eval_at(expr, env, p[0], p[1], p[2]);
+                if v.is_finite() { d = d.min(v); }
+            }
+            _ => {}
+        }
+    }
+    d
+}
+fn scene_has_3d_solid(scene: &Scene) -> bool {
+    scene.drawn.iter().any(|d| matches!(d,
+        Drawn::Solid(..) | Drawn::Implicit3D { .. } | Drawn::Surface { .. }))
+}
+
+/// حدود المجسّمات بمسح خشن: أين الحقل سالب؟ (حتى ±١٢ وحدة)
+fn scene_bounds_3d(scene: &Scene) -> Option<([f64; 3], [f64; 3])> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let mut found = false;
+    let n = 60i32;
+    for i in 0..=n { for j in 0..=n { for k in 0..=n {
+        let p = [-12.0 + 24.0 * i as f64 / n as f64,
+                 -12.0 + 24.0 * j as f64 / n as f64,
+                 -12.0 + 24.0 * k as f64 / n as f64];
+        if scene_field_3d(scene, p) < 0.0 {
+            found = true;
+            for a in 0..3 { lo[a] = lo[a].min(p[a]); hi[a] = hi[a].max(p[a]); }
+        }
+    }}}
+    if !found { return None; }
+    // حشوة حول المجسّم حتى لا يُقصّ السطح عند حدود الشبكة
+    for a in 0..3 {
+        // الحشوة أكبر من خطوة المسح (٠٫٤) حتى لا تُقصّ وجوه المجسّم عند الحدود
+        let pad = ((hi[a] - lo[a]) * 0.08).max(0.75);
+        lo[a] -= pad; hi[a] += pad;
+    }
+    Some((lo, hi))
+}
+
+type Tri = [[f64; 3]; 3];
+fn tri_normal(t: &Tri) -> [f64; 3] {
+    let u = [t[1][0] - t[0][0], t[1][1] - t[0][1], t[1][2] - t[0][2]];
+    let v = [t[2][0] - t[0][0], t[2][1] - t[0][1], t[2][2] - t[0][2]];
+    let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2],
+             u[0] * v[1] - u[1] * v[0]];
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if len < 1e-12 { [0.0, 0.0, 1.0] } else { [n[0] / len, n[1] / len, n[2] / len] }
+}
+
+/// شبكة مثلثات من حقل SDF بطريقة Marching Tetrahedra:
+/// كل مكعب شبكة يُقسَّم ٦ رباعيات، والسطح حيث تعبر الحواف الصفر.
+fn marching_tetrahedra(scene: &Scene, lo: [f64; 3], hi: [f64; 3]) -> Vec<Tri> {
+    let span = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    let max_span = span[0].max(span[1]).max(span[2]).max(1e-9);
+    // دقة الشبكة: ٤٨ خلية على أطول بعد — توازن نعومة/حجم ملف للطباعة
+    let cells: [usize; 3] = [0, 1, 2].map(|a|
+        ((48.0 * span[a] / max_span).round() as usize).clamp(8, 48));
+    let step = [span[0] / cells[0] as f64, span[1] / cells[1] as f64,
+                span[2] / cells[2] as f64];
+    let pos = |i: usize, j: usize, k: usize| -> [f64; 3] {
+        [lo[0] + step[0] * i as f64, lo[1] + step[1] * j as f64,
+         lo[2] + step[2] * k as f64]
+    };
+    // قيم الحقل على رؤوس الشبكة مرة واحدة
+    let (nx, ny, nz) = (cells[0] + 1, cells[1] + 1, cells[2] + 1);
+    let mut field = vec![0.0f64; nx * ny * nz];
+    for k in 0..nz { for j in 0..ny { for i in 0..nx {
+        field[(k * ny + j) * nx + i] = scene_field_3d(scene, pos(i, j, k));
+    }}}
+    let val = |i: usize, j: usize, k: usize| field[(k * ny + j) * nx + i];
+    // أركان المكعب الثمانية ورباعياته الستة حول القطر الرئيسي
+    const CORNERS: [[usize; 3]; 8] = [
+        [0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]];
+    const TETS: [[usize; 4]; 6] = [
+        [0,1,2,6],[0,2,3,6],[0,3,7,6],[0,7,4,6],[0,4,5,6],[0,5,1,6]];
+    let mut tris: Vec<Tri> = Vec::new();
+    let cross = |a: [f64; 3], va: f64, b: [f64; 3], vb: f64| -> [f64; 3] {
+        let t = if (va - vb).abs() < 1e-12 { 0.5 } else { va / (va - vb) };
+        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t,
+         a[2] + (b[2] - a[2]) * t]
+    };
+    for k in 0..cells[2] { for j in 0..cells[1] { for i in 0..cells[0] {
+        let cp: Vec<[f64; 3]> = CORNERS.iter()
+            .map(|c| pos(i + c[0], j + c[1], k + c[2])).collect();
+        let cv: Vec<f64> = CORNERS.iter()
+            .map(|c| val(i + c[0], j + c[1], k + c[2])).collect();
+        if cv.iter().all(|v| *v < 0.0) || cv.iter().all(|v| *v >= 0.0) { continue; }
+        for tet in TETS {
+            let inside: Vec<usize> = tet.iter().cloned()
+                .filter(|&c| cv[c] < 0.0).collect();
+            let outside: Vec<usize> = tet.iter().cloned()
+                .filter(|&c| cv[c] >= 0.0).collect();
+            if inside.is_empty() || outside.is_empty() { continue; }
+            // توجيه الناظم إلى الخارج بتدرّج الحقل عند مركز المثلث:
+            // التدرّج يشير لاتجاه تزايد الحقل (من الداخل السالب إلى الخارج)،
+            // وهو أدق من مركز الرؤوس الداخلية في أسطح البوليان المقعرّة
+            let eps = step[0].min(step[1]).min(step[2]) * 0.25;
+            let push = |mut t: Tri, tris: &mut Vec<Tri>| {
+                let n = tri_normal(&t);
+                let cen = [(t[0][0] + t[1][0] + t[2][0]) / 3.0,
+                           (t[0][1] + t[1][1] + t[2][1]) / 3.0,
+                           (t[0][2] + t[1][2] + t[2][2]) / 3.0];
+                let mut grad = [0.0; 3];
+                for a in 0..3 {
+                    let (mut plus, mut minus) = (cen, cen);
+                    plus[a] += eps; minus[a] -= eps;
+                    grad[a] = scene_field_3d(scene, plus)
+                        - scene_field_3d(scene, minus);
+                }
+                if n[0] * grad[0] + n[1] * grad[1] + n[2] * grad[2] < 0.0 {
+                    t.swap(1, 2);
+                }
+                tris.push(t);
+            };
+            if inside.len() == 1 || inside.len() == 3 {
+                // مثلث واحد: نقاط عبور الحواف من الرأس المنفرد
+                let (solo, others) = if inside.len() == 1 {
+                    (inside[0], &outside)
+                } else { (outside[0], &inside) };
+                let pts: Vec<[f64; 3]> = others.iter()
+                    .map(|&o| cross(cp[solo], cv[solo], cp[o], cv[o])).collect();
+                push([pts[0], pts[1], pts[2]], &mut tris);
+            } else {
+                // رأسان داخل ورأسان خارج: رباعي يُقسَّم مثلثين
+                let a = cross(cp[inside[0]], cv[inside[0]],
+                              cp[outside[0]], cv[outside[0]]);
+                let b = cross(cp[inside[0]], cv[inside[0]],
+                              cp[outside[1]], cv[outside[1]]);
+                let c = cross(cp[inside[1]], cv[inside[1]],
+                              cp[outside[1]], cv[outside[1]]);
+                let d = cross(cp[inside[1]], cv[inside[1]],
+                              cp[outside[0]], cv[outside[0]]);
+                push([a, b, c], &mut tris);
+                push([a, c, d], &mut tris);
+            }
+        }
+    }}}
+    tris
+}
+
+/// سطح ع = د(س، ص) كشبكة مثلثات (ورقة سطحية) لتصدير STL
+fn surface_triangles(expr: &Expr, env: &HashMap<String, Value>) -> Vec<Tri> {
+    let (range, n) = (6.0f64, 72usize);
+    let mut tris = Vec::new();
+    let pt = |i: usize, j: usize| -> Option<[f64; 3]> {
+        let x = -range + 2.0 * range * i as f64 / n as f64;
+        let y = -range + 2.0 * range * j as f64 / n as f64;
+        let z = eval_at(expr, env, x, y, 0.0);
+        if z.is_finite() && z.abs() <= 12.0 { Some([x, y, z]) } else { None }
+    };
+    for j in 0..n { for i in 0..n {
+        if let (Some(a), Some(b), Some(c), Some(d)) =
+            (pt(i, j), pt(i + 1, j), pt(i + 1, j + 1), pt(i, j + 1)) {
+            tris.push([a, b, c]);
+            tris.push([a, c, d]);
+        }
+    }}
+    tris
+}
+
+/// تصدير المجسمات ثلاثية الأبعاد إلى Binary STL للطباعة في معامل المدارس.
+/// الوحدة وحدة النموذج نفسها (برامج التقطيع تقرؤها ملليمترًا عادة).
+fn scene_stl_bytes(scene: &Scene) -> Result<Vec<u8>, String> {
+    if !scene_has_3d_solid(scene) {
+        return Err("لا مجسّم ثلاثي الأبعاد في المشهد لتصديره STL؛ \
+                    ارسم كرة أو مكعبًا أو سطحًا أولًا".into());
+    }
+    let mut tris: Vec<Tri> = Vec::new();
+    if let Some((lo, hi)) = scene_bounds_3d(scene) {
+        tris.extend(marching_tetrahedra(scene, lo, hi));
+    }
+    for drawn in &scene.drawn {
+        if let Drawn::Surface { expr, env, .. } = drawn {
+            tris.extend(surface_triangles(expr, env));
+        }
+    }
+    if tris.is_empty() {
+        return Err("لم ينتج سطح مغلق للتصدير؛ كبّر المجسّم أو قرّبه من نقطة الأصل".into());
+    }
+    // Binary STL: ترويسة ٨٠ بايت (لا تبدأ بـ solid) + عدد المثلثات + مثلثات
+    let mut out = Vec::with_capacity(84 + tris.len() * 50);
+    let mut header = b"Tibyan (.tbn) - Arabic math language - binary STL".to_vec();
+    header.resize(80, b' ');
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&(tris.len() as u32).to_le_bytes());
+    for t in &tris {
+        for v in tri_normal(t) { out.extend_from_slice(&(v as f32).to_le_bytes()); }
+        for p in t { for v in p { out.extend_from_slice(&(*v as f32).to_le_bytes()); } }
+        out.extend_from_slice(&0u16.to_le_bytes());
+    }
+    Ok(out)
+}
+
+// ---------- SVG: رسم ثنائي متجهي نظيف للطباعة ----------
+fn svg_color(c: Rgb) -> String { format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]) }
+fn eastern_num(n: i32) -> String {
+    n.to_string().chars().map(|c| match c {
+        '0'..='9' => char::from_u32('٠' as u32 + c as u32 - '0' as u32).unwrap(),
+        '-' => '−',
+        _ => c,
+    }).collect()
+}
+
+/// تصدير الرسوم ثنائية الأبعاد إلى SVG: شبكة ومحاور س/ص بأرقام عربية،
+/// منحنيات وقطبية وضمنية وأشكال هندسية — قابل للطباعة في أوراق الامتحانات.
+fn scene_svg(scene: &Scene) -> Result<String, String> {
+    let has2d = scene.drawn.iter().any(|d| !drawn_is_3d(d));
+    if !has2d {
+        return Err("لا رسم ثنائي الأبعاد في المشهد لتصديره SVG؛ \
+                    ارسم منحنى ص = ... أو شكلًا هندسيًا أولًا".into());
+    }
+    let (size, range) = (800.0f64, 6.5f64);
+    let scale = size / (2.0 * range);
+    let to_xy = |s: f64, p: f64| -> (f64, f64) {
+        (size / 2.0 + s * scale, size / 2.0 - p * scale)
+    };
+    let mut svg = String::new();
+    svg.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    svg.push_str(&format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{0}\" height=\"{0}\" \
+         viewBox=\"0 0 {0} {0}\" dir=\"rtl\">\n<title>رسم تبيان</title>\n\
+         <desc>رسم رياضي ثنائي الأبعاد من لغة تبيان العربية (.tbn)</desc>\n\
+         <rect width=\"{0}\" height=\"{0}\" fill=\"#ffffff\"/>\n", size as i32));
+    // شبكة ومحاور وأرقام تدريج
+    for g in -6..=6i32 {
+        let (x, _) = to_xy(g as f64, 0.0);
+        let (_, y) = to_xy(0.0, g as f64);
+        let (stroke, width) = if g == 0 { ("#555555", 1.6) } else { ("#e1e4e8", 1.0) };
+        svg.push_str(&format!(
+            "<line x1=\"{x:.1}\" y1=\"0\" x2=\"{x:.1}\" y2=\"{size:.0}\" \
+             stroke=\"{stroke}\" stroke-width=\"{width}\"/>\n\
+             <line x1=\"0\" y1=\"{y:.1}\" x2=\"{size:.0}\" y2=\"{y:.1}\" \
+             stroke=\"{stroke}\" stroke-width=\"{width}\"/>\n"));
+        if g != 0 {
+            svg.push_str(&format!(
+                "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"15\" fill=\"#333333\" \
+                 text-anchor=\"middle\">{}</text>\n\
+                 <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"15\" fill=\"#333333\" \
+                 text-anchor=\"middle\">{}</text>\n",
+                x, size / 2.0 + 20.0, eastern_num(g),
+                size / 2.0 + 16.0, y + 5.0, eastern_num(g)));
+        }
+    }
+    svg.push_str(&format!(
+        "<text x=\"{:.0}\" y=\"{:.1}\" font-size=\"22\" font-weight=\"bold\" \
+         fill=\"#222222\">س</text>\n\
+         <text x=\"{:.1}\" y=\"26\" font-size=\"22\" font-weight=\"bold\" \
+         fill=\"#222222\">ص</text>\n",
+        size - 28.0, size / 2.0 - 10.0, size / 2.0 + 10.0));
+    let polyline = |pts: &[(f64, f64)], color: Rgb, close: bool| -> String {
+        if pts.len() < 2 { return String::new(); }
+        let points: Vec<String> = pts.iter()
+            .map(|(x, y)| format!("{:.1},{:.1}", x, y)).collect();
+        format!("<polyline points=\"{}\" fill=\"none\" stroke=\"{}\" \
+                 stroke-width=\"2.5\" stroke-linejoin=\"round\"{}/>\n",
+                points.join(" "), svg_color(color),
+                if close { "" } else { "" })
+    };
+    for drawn in &scene.drawn {
+        match drawn {
+            Drawn::Curve2D { expr, env, color } => {
+                let mut seg: Vec<(f64, f64)> = Vec::new();
+                let mut prev_y = f64::NAN;
+                for i in 0..=800 {
+                    let s = -range + 2.0 * range * i as f64 / 800.0;
+                    let p = eval_at(expr, env, s, 0.0, 0.0);
+                    // قطع عند اللانهاية/خط التقارب حتى لا يصل خط زائف الفرعين
+                    if p.is_nan() || p.abs() > range
+                        || (prev_y.is_finite() && (p - prev_y).abs() > 3.0) {
+                        svg.push_str(&polyline(&seg, *color, false));
+                        seg.clear();
+                        prev_y = f64::NAN;
+                        continue;
+                    }
+                    seg.push(to_xy(s, p));
+                    prev_y = p;
+                }
+                svg.push_str(&polyline(&seg, *color, false));
+            }
+            Drawn::Polar { expr, env, color } => {
+                let mut seg: Vec<(f64, f64)> = Vec::new();
+                for i in 0..=720 {
+                    let th = 2.0 * std::f64::consts::PI * i as f64 / 720.0;
+                    let r = eval_at(expr, env, th, 0.0, 0.0);
+                    if r.is_nan() || r.abs() > range * 1.5 {
+                        svg.push_str(&polyline(&seg, *color, false));
+                        seg.clear();
+                        continue;
+                    }
+                    seg.push(to_xy(r * th.cos(), r * th.sin()));
+                }
+                svg.push_str(&polyline(&seg, *color, false));
+            }
+            Drawn::Implicit2D { expr, env, color } => {
+                // Marching Squares: قطع مستقيمة قصيرة على منحنى f(س،ص)=٠
+                let n = 200usize;
+                let mut grid = vec![0.0f64; (n + 1) * (n + 1)];
+                for j in 0..=n { for i in 0..=n {
+                    let s = -range + 2.0 * range * i as f64 / n as f64;
+                    let p = range - 2.0 * range * j as f64 / n as f64;
+                    grid[j * (n + 1) + i] = eval_at(expr, env, s, p, 0.0);
+                }}
+                let pt = |i: usize, j: usize| -> (f64, f64) {
+                    to_xy(-range + 2.0 * range * i as f64 / n as f64,
+                          range - 2.0 * range * j as f64 / n as f64)
+                };
+                let mut d = String::new();
+                for j in 0..n { for i in 0..n {
+                    let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+                    let mut crossings = Vec::new();
+                    for k in 0..4 {
+                        let (x0, y0) = corners[k];
+                        let (x1, y1) = corners[(k + 1) % 4];
+                        let (v0, v1) = (grid[y0 * (n + 1) + x0],
+                                        grid[y1 * (n + 1) + x1]);
+                        if v0.is_nan() || v1.is_nan() { continue; }
+                        if (v0 < 0.0) != (v1 < 0.0) {
+                            let t = v0 / (v0 - v1);
+                            let (a, b) = (pt(x0, y0), pt(x1, y1));
+                            crossings.push((a.0 + (b.0 - a.0) * t,
+                                            a.1 + (b.1 - a.1) * t));
+                        }
+                    }
+                    if crossings.len() >= 2 {
+                        d.push_str(&format!("M{:.1} {:.1}L{:.1} {:.1}",
+                            crossings[0].0, crossings[0].1,
+                            crossings[1].0, crossings[1].1));
+                    }
+                    if crossings.len() == 4 {
+                        d.push_str(&format!("M{:.1} {:.1}L{:.1} {:.1}",
+                            crossings[2].0, crossings[2].1,
+                            crossings[3].0, crossings[3].1));
+                    }
+                }}
+                svg.push_str(&format!(
+                    "<path d=\"{}\" fill=\"none\" stroke=\"{}\" \
+                     stroke-width=\"2.5\" stroke-linecap=\"round\"/>\n",
+                    d, svg_color(*color)));
+            }
+            Drawn::Shape(shape, color) => {
+                let col = svg_color(*color);
+                match shape {
+                    Shape2D::Segment(a, b) => {
+                        let (x0, y0) = to_xy(a[0], a[1]);
+                        let (x1, y1) = to_xy(b[0], b[1]);
+                        svg.push_str(&format!(
+                            "<line x1=\"{x0:.1}\" y1=\"{y0:.1}\" x2=\"{x1:.1}\" \
+                             y2=\"{y1:.1}\" stroke=\"{col}\" stroke-width=\"2.5\"/>\n\
+                             <circle cx=\"{x0:.1}\" cy=\"{y0:.1}\" r=\"4\" fill=\"{col}\"/>\n\
+                             <circle cx=\"{x1:.1}\" cy=\"{y1:.1}\" r=\"4\" fill=\"{col}\"/>\n"));
+                    }
+                    Shape2D::Ray(a, dir) => {
+                        let len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt().max(1e-9);
+                        let end = [a[0] + dir[0] / len * range * 1.5,
+                                   a[1] + dir[1] / len * range * 1.5];
+                        let (x0, y0) = to_xy(a[0], a[1]);
+                        let (x1, y1) = to_xy(end[0], end[1]);
+                        svg.push_str(&format!(
+                            "<line x1=\"{x0:.1}\" y1=\"{y0:.1}\" x2=\"{x1:.1}\" \
+                             y2=\"{y1:.1}\" stroke=\"{col}\" stroke-width=\"2.5\"/>\n\
+                             <circle cx=\"{x0:.1}\" cy=\"{y0:.1}\" r=\"4\" fill=\"{col}\"/>\n"));
+                    }
+                    Shape2D::Polygon(pts, filled) => {
+                        let points: Vec<String> = pts.iter().map(|p| {
+                            let (x, y) = to_xy(p[0], p[1]);
+                            format!("{:.1},{:.1}", x, y)
+                        }).collect();
+                        svg.push_str(&format!(
+                            "<polygon points=\"{}\" fill=\"{}\" fill-opacity=\"{}\" \
+                             stroke=\"{col}\" stroke-width=\"2.5\" \
+                             stroke-linejoin=\"round\"/>\n",
+                            points.join(" "),
+                            if *filled { col.as_str() } else { "none" },
+                            if *filled { "0.30" } else { "0" }));
+                    }
+                    Shape2D::Points(pts) => {
+                        for p in pts {
+                            let (x, y) = to_xy(p[0], p[1]);
+                            svg.push_str(&format!(
+                                "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"5\" \
+                                 fill=\"{col}\"/>\n"));
+                        }
+                    }
+                    Shape2D::Circle(center, r) => {
+                        let (x, y) = to_xy(center[0], center[1]);
+                        svg.push_str(&format!(
+                            "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"{:.1}\" \
+                             fill=\"none\" stroke=\"{col}\" stroke-width=\"2.5\"/>\n",
+                            r * scale));
+                    }
+                    Shape2D::AreaUnder { expr, env, a, b, riemann } => {
+                        if let Some(n) = riemann {
+                            let w = (b - a) / *n as f64;
+                            for i in 0..*n {
+                                let x0 = a + w * i as f64;
+                                let fx = eval_at(expr, env, x0 + w / 2.0, 0.0, 0.0);
+                                if fx.is_nan() { continue; }
+                                let (px, py) = to_xy(x0, fx.max(0.0));
+                                let (_, py2) = to_xy(x0, fx.min(0.0));
+                                svg.push_str(&format!(
+                                    "<rect x=\"{px:.1}\" y=\"{py:.1}\" \
+                                     width=\"{:.1}\" height=\"{:.1}\" fill=\"{col}\" \
+                                     fill-opacity=\"0.35\" stroke=\"{col}\"/>\n",
+                                    w * scale, (py2 - py).abs()));
+                            }
+                        } else {
+                            let mut pts: Vec<(f64, f64)> = Vec::new();
+                            for i in 0..=400 {
+                                let x = a + (b - a) * i as f64 / 400.0;
+                                let fx = eval_at(expr, env, x, 0.0, 0.0);
+                                if fx.is_finite() { pts.push(to_xy(x, fx)); }
+                            }
+                            if pts.len() >= 2 {
+                                let (xa, ya) = to_xy(*a, 0.0);
+                                let (xb, _) = to_xy(*b, 0.0);
+                                let mut d = format!("M{xa:.1} {ya:.1}");
+                                for (x, y) in &pts {
+                                    d.push_str(&format!("L{x:.1} {y:.1}"));
+                                }
+                                d.push_str(&format!("L{xb:.1} {ya:.1}Z"));
+                                svg.push_str(&format!(
+                                    "<path d=\"{d}\" fill=\"{col}\" \
+                                     fill-opacity=\"0.35\" stroke=\"{col}\" \
+                                     stroke-width=\"2\"/>\n"));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    svg.push_str("</svg>\n");
+    Ok(svg)
+}
+
 // ============================== التشغيل ==============================
 
 fn run_source(src: &str) -> Result<Interp, String> {
@@ -4378,7 +4855,7 @@ fn parse_params(text: &str) -> HashMap<String, f64> {
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("تبيان — الاستعمال: tibyan <ملف.tbn> [صورة.png]");
+        eprintln!("تبيان — الاستعمال: tibyan <ملف.tbn> [ناتج.png|ناتج.stl|ناتج.svg]");
         exit(2);
     }
     let path = &args[1];
@@ -4399,9 +4876,24 @@ fn main() {
             }
             println!("{}", localize_digits(&drawn_count_text(interp.scene.drawn.len()), interp.digits_eastern));
             if let Some(out) = args.get(2) {
-                let cv = render_scene(&interp.scene);
-                match write_png(&cv, out) {
-                    Ok(()) => println!("حُفظت الصورة: {}", out),
+                // التصدير حسب الامتداد: PNG صورة، STL طباعة ثلاثية، SVG طباعة ورقية
+                let lower = out.to_lowercase();
+                let result: Result<&str, String> = if lower.ends_with(".stl") {
+                    scene_stl_bytes(&interp.scene)
+                        .and_then(|b| fs::write(out, b)
+                            .map_err(|e| format!("تعذّرت كتابة {}: {}", out, e)))
+                        .map(|_| "حُفظ المجسّم STL")
+                } else if lower.ends_with(".svg") {
+                    scene_svg(&interp.scene)
+                        .and_then(|t| fs::write(out, t)
+                            .map_err(|e| format!("تعذّرت كتابة {}: {}", out, e)))
+                        .map(|_| "حُفظ الرسم SVG")
+                } else {
+                    write_png(&render_scene(&interp.scene), out)
+                        .map(|_| "حُفظت الصورة")
+                };
+                match result {
+                    Ok(what) => println!("{}: {}", what, out),
                     Err(e) => {
                         eprintln!("{}", e);
                         exit(1);
@@ -4897,6 +5389,98 @@ mod tests {
         assert_eq!(it.output[11], "10");
         assert_eq!(it.output[12], "24");
         assert_eq!(it.output[13], "24");
+    }
+
+
+    #[test]
+    fn lateral_total_area_and_farq_alias() {
+        // لقطتا محمد: مساحة_جانبية كانت غير معرّفة، و«فرق» غير معرّف
+        let it = eval_src(
+            "اطبع مساحة_جانبية(أسطوانة(نق: ٣، ارتفاع: ٥))\n\
+             اطبع مساحة_كلية(أسطوانة(٣، ٥))\n\
+             اطبع المساحة_الجانبية(مخروط(٣، ٤))\n\
+             اطبع مساحة_كلية(مخروط(٣، ٤))\n\
+             اطبع مساحة_جانبية(متوازي_مستطيلات(٤، ٢، ٣))\n\
+             اطبع مساحة_كلية(متوازي_مستطيلات(٤، ٢، ٣))\n\
+             اطبع أسطوانة(٢، ٥).مساحة_جانبية()\n\
+             ارسم ص = قا(س) + مقياس(س)\n\
+             ارسم متوازي_مستطيلات(طول: ٤، عرض: ٢، ارتفاع: ٣) فرق حلقة(٤، ١)\n");
+        let pi = std::f64::consts::PI;
+        let num = |i: usize| it.output[i].parse::<f64>().unwrap();
+        assert!((num(0) - 2.0 * pi * 3.0 * 5.0).abs() < 1e-3, "{}", it.output[0]);
+        assert!((num(1) - 2.0 * pi * 3.0 * 8.0).abs() < 1e-3);
+        // مخروط نق=٣ ع=٤ => الراسم ل=٥: جانبية ١٥ط، كلية ٢٤ط
+        assert!((num(2) - 15.0 * pi).abs() < 1e-3);
+        assert!((num(3) - 24.0 * pi).abs() < 1e-3);
+        assert_eq!(it.output[4], "36"); // ٢(٤+٢)×٣
+        assert_eq!(it.output[5], "52"); // ٢(٨+٦+١٢)
+        assert!((num(6) - 2.0 * pi * 2.0 * 5.0).abs() < 1e-3);
+        assert_eq!(it.scene.drawn.len(), 2);
+        // فرق = طرح في الشيدرين أيضًا (بوليان واحد)
+        assert!(scene_glsl(&it.scene).unwrap().contains("max("));
+        // لا مساحة جانبية للكرة: رسالة عربية لا رقم مخترع
+        let err = run_source("اطبع مساحة_جانبية(كرة(٣))\n").err().unwrap();
+        assert!(err.contains("لا مساحة جانبية"), "{}", err);
+    }
+
+    #[test]
+    fn export_stl_binary_and_svg() {
+        // STL ثنائي: مكعب مطروح منه كرة (فرق) — ترويسة وعدد وحجم سليم
+        let it = eval_src("ارسم مكعب(٤) فرق كرة(٢٫٦)\n");
+        let stl = scene_stl_bytes(&it.scene).unwrap();
+        assert!(!stl.starts_with(b"solid"), "Binary لا ASCII");
+        let count = u32::from_le_bytes([stl[80], stl[81], stl[82], stl[83]]) as usize;
+        assert!(count > 500, "مثلثات كافية: {}", count);
+        assert_eq!(stl.len(), 84 + count * 50);
+        // كل الناظمات وحدوية تقريبًا وكل الإحداثيات منتهية داخل الحدود
+        for i in 0..count {
+            let base = 84 + i * 50;
+            let f = |o: usize| f32::from_le_bytes(
+                [stl[base + o], stl[base + o + 1], stl[base + o + 2],
+                 stl[base + o + 3]]);
+            let nlen = (f(0).powi(2) + f(4).powi(2) + f(8).powi(2)).sqrt();
+            assert!((nlen - 1.0).abs() < 0.01, "ناظم {}", nlen);
+            for o in (12..48).step_by(4) {
+                assert!(f(o).is_finite() && f(o).abs() < 3.0);
+            }
+        }
+        // اتجاه المثلثات للخارج: الحجم الموقّع موجب (مادة المكعب ناقص الكرة)
+        let mut signed_vol = 0.0f64;
+        for i in 0..count {
+            let base = 84 + i * 50;
+            let v: Vec<[f64; 3]> = (0..3).map(|j| {
+                let o = base + 12 + j * 12;
+                [0, 4, 8].map(|k| f32::from_le_bytes(
+                    [stl[o + k], stl[o + k + 1], stl[o + k + 2],
+                     stl[o + k + 3]]) as f64)
+            }).collect();
+            signed_vol += (v[0][0] * (v[1][1] * v[2][2] - v[1][2] * v[2][1])
+                - v[0][1] * (v[1][0] * v[2][2] - v[1][2] * v[2][0])
+                + v[0][2] * (v[1][0] * v[2][1] - v[1][1] * v[2][0])) / 6.0;
+        }
+        assert!(signed_vol > 5.0 && signed_vol < 64.0,
+                "حجم موقّع {}", signed_vol);
+        // سطح وحده يصدَّر شبكة مثلثات
+        let it = eval_src("ارسم ع = جا(س) × جتا(ص)\n");
+        assert!(scene_stl_bytes(&it.scene).unwrap().len() > 84);
+        // لا مجسّم => خطأ عربي واضح
+        let it = eval_src("ارسم ص = س²\n");
+        assert!(scene_stl_bytes(&it.scene).err().unwrap().contains("STL"));
+
+        // SVG: منحنى ودائرة ضمنية وشكل، محاور س/ص وأرقام عربية
+        let it = eval_src(
+            "ارسم ص = س² بلون أزرق\nارسم س² + ص² = ٢٥\n\
+             ارسم مثلث((-٣، -٢)، (٣، -٢)، (٠، ٣)) بلون أخضر\n");
+        let svg = scene_svg(&it.scene).unwrap();
+        assert!(svg.starts_with("<?xml"));
+        assert!(svg.contains("<svg") && svg.contains("</svg>"));
+        assert!(svg.contains("polyline") && svg.contains("<path"));
+        assert!(svg.contains("<polygon"));
+        assert!(svg.contains(">س<") && svg.contains(">ص<"));
+        assert!(svg.contains('٥'), "أرقام تدريج عربية");
+        // لا رسم ثنائي => خطأ عربي واضح
+        let it = eval_src("ارسم كرة(٢)\n");
+        assert!(scene_svg(&it.scene).err().unwrap().contains("SVG"));
     }
 
     #[test]

@@ -17,6 +17,8 @@
 //                                       مثل run/PNG بقيم منزلقات وزمن لقطة من الواجهة
 //                                       (صيغة القيم: سطر «الاسم=القيمة» لكل قيمة)
 // الصفحة تختار تلقائيًا حسب دعم الجهاز: WebGPU ثم WebGL2 ثم PNG احتياطي.
+//   tibyan_export_stl_params(ptr, len, pptr, plen)  Binary STL للمجسمات
+//   tibyan_export_svg_params(ptr, len, pptr, plen)  SVG للرسوم ثنائية الأبعاد
 //   tibyan_free_result(ptr)             تحرير نتيجة
 // صيغة النتيجة: [طول الحمولة u32 LE][حالة u8: 0 نجاح/1 خطأ][الحمولة]
 // الحمولة نص UTF-8 في tibyan_run، وبايتات PNG في tibyan_render_png عند النجاح.
@@ -209,6 +211,40 @@ pub unsafe extern "C" fn tibyan_wgsl_view(ptr: *const u8, len: usize, view: u32)
     match run_source(&src).and_then(|interp|
         scene_shader_view(&interp.scene, ShaderLang::Wgsl, kind)) {
         Ok(shader) => result_buffer(0, shader.as_bytes()),
+        Err(e) => result_buffer(1, e.as_bytes()),
+    }
+}
+
+/// # Safety
+/// ptr/len مصدر .tbn وpptr/plen قيم منزلقات/زمن، UTF-8.
+/// النجاح: بايتات Binary STL للمجسمات ثلاثية الأبعاد (طباعة معامل المدارس).
+#[no_mangle]
+pub unsafe extern "C" fn tibyan_export_stl_params(
+    ptr: *const u8, len: usize, pptr: *const u8, plen: usize) -> *mut u8 {
+    let (src, params) = match (read_utf8(ptr, len), read_utf8(pptr, plen)) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return result_buffer(1, "المصدر ليس UTF-8 سليمًا".as_bytes()),
+    };
+    match run_source_params(&src, &parse_params(&params))
+        .and_then(|interp| scene_stl_bytes(&interp.scene)) {
+        Ok(bytes) => result_buffer(0, &bytes),
+        Err(e) => result_buffer(1, e.as_bytes()),
+    }
+}
+
+/// # Safety
+/// ptr/len مصدر .tbn وpptr/plen قيم منزلقات/زمن، UTF-8.
+/// النجاح: نص SVG للرسوم ثنائية الأبعاد (طباعة أوراق الامتحانات).
+#[no_mangle]
+pub unsafe extern "C" fn tibyan_export_svg_params(
+    ptr: *const u8, len: usize, pptr: *const u8, plen: usize) -> *mut u8 {
+    let (src, params) = match (read_utf8(ptr, len), read_utf8(pptr, plen)) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return result_buffer(1, "المصدر ليس UTF-8 سليمًا".as_bytes()),
+    };
+    match run_source_params(&src, &parse_params(&params))
+        .and_then(|interp| scene_svg(&interp.scene)) {
+        Ok(text) => result_buffer(0, text.as_bytes()),
         Err(e) => result_buffer(1, e.as_bytes()),
     }
 }
