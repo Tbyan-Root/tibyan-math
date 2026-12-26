@@ -367,11 +367,35 @@ fn vars_used(e: &Expr, out: &mut HashSet<String>) {
     }
 }
 
+// ============================== حدود الأمان ==============================
+
+/// أقصى عمق تعشيش في المحلل النحوي (أقواس/تعابير متداخلة)
+const MAX_PARSE_DEPTH: usize = 128;
+/// أقصى عدد عناصر في المشهد — يحمي ذاكرة الموبايل من شيدرات عملاقة
+const MAX_SCENE_ITEMS: usize = 2_000;
+
+/// تحقق موحد من عدد/تكرار قبل أي تحويل `as usize` أو تخصيص ذاكرة:
+/// يرفض غير المنتهي والسالب وخارج النطاق وغير الصحيح برسالة عربية.
+fn checked_count(val: f64, min: usize, max: usize, name: &str) -> Result<usize, String> {
+    if !val.is_finite() {
+        return Err(format!("«{name}» تحتاج عددًا منتهيًا صحيحًا"));
+    }
+    if val < min as f64 || val > max as f64 {
+        return Err(format!(
+            "«{name}» تقبل عددًا بين {min} و{max} فقط (وصل {val})"));
+    }
+    if val.fract() != 0.0 {
+        return Err(format!("«{name}» تحتاج عددًا صحيحًا (وصل {val})"));
+    }
+    Ok(val as usize)
+}
+
 // ============================== Parser ==============================
 
 struct Parser {
     toks: Vec<Token>,
     pos: usize,
+    depth: usize,
 }
 
 impl Parser {
@@ -409,6 +433,18 @@ impl Parser {
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, String> {
+        self.depth += 1;
+        if self.depth > MAX_PARSE_DEPTH {
+            self.depth -= 1;
+            return Err(format!(
+                "خطأ في السطر {}: تعشيش الكتل أعمق من الحد المسموح ({})",
+                self.line(), MAX_PARSE_DEPTH));
+        }
+        let out = self.parse_block_inner();
+        self.depth -= 1;
+        out
+    }
+    fn parse_block_inner(&mut self) -> Result<Vec<Stmt>, String> {
         if self.is_sym("=") {
             return Err(format!(
                 "خطأ في السطر {}: «=» للإسناد فقط؛ للمقارنة بالمساواة استعمل «==» أو «يساوي»",
@@ -630,7 +666,16 @@ impl Parser {
 
     // أولويات: أو < و < مقارنة < بوليان مجسمات < جمع < ضرب/ضمني < أس < أحادي
     fn parse_expr(&mut self) -> Result<Expr, String> {
-        self.parse_or()
+        self.depth += 1;
+        if self.depth > MAX_PARSE_DEPTH {
+            self.depth -= 1;
+            return Err(format!(
+                "خطأ في السطر {}: تعشيش الأقواس والتعابير أعمق من الحد المسموح ({})",
+                self.line(), MAX_PARSE_DEPTH));
+        }
+        let out = self.parse_or();
+        self.depth -= 1;
+        out
     }
     fn parse_or(&mut self) -> Result<Expr, String> {
         let mut lhs = self.parse_and()?;
@@ -734,19 +779,33 @@ impl Parser {
     fn parse_pow(&mut self) -> Result<Expr, String> {
         let lhs = self.parse_unary()?;
         if self.eat_sym("^") {
-            let rhs = self.parse_pow()?;
-            return Ok(Expr::Binary("^".into(), Box::new(lhs), Box::new(rhs)));
+            self.depth += 1;
+            if self.depth > MAX_PARSE_DEPTH {
+                self.depth -= 1;
+                return Err(format!(
+                    "خطأ في السطر {}: تعشيش الأسس أعمق من الحد المسموح ({})",
+                    self.line(), MAX_PARSE_DEPTH));
+            }
+            let rhs = self.parse_pow();
+            self.depth -= 1;
+            return Ok(Expr::Binary("^".into(), Box::new(lhs), Box::new(rhs?)));
         }
         Ok(lhs)
     }
     fn parse_unary(&mut self) -> Result<Expr, String> {
-        if self.is_sym("-") {
+        if self.is_sym("-") || self.is_kw("ليس") {
+            let op = if self.is_sym("-") { "-" } else { "ليس" };
             self.bump();
-            return Ok(Expr::Unary("-".into(), Box::new(self.parse_unary()?)));
-        }
-        if self.is_kw("ليس") {
-            self.bump();
-            return Ok(Expr::Unary("ليس".into(), Box::new(self.parse_unary()?)));
+            self.depth += 1;
+            if self.depth > MAX_PARSE_DEPTH {
+                self.depth -= 1;
+                return Err(format!(
+                    "خطأ في السطر {}: تعشيش التعابير أعمق من الحد المسموح ({})",
+                    self.line(), MAX_PARSE_DEPTH));
+            }
+            let inner = self.parse_unary();
+            self.depth -= 1;
+            return Ok(Expr::Unary(op.into(), Box::new(inner?)));
         }
         self.parse_postfix()
     }
@@ -1064,6 +1123,26 @@ fn named_color(name: &str) -> Option<Rgb> {
     })
 }
 
+/// لوحة ألوان افتراضية متباينة: كل عنصر بلا «بلون» يأخذ لونًا مختلفًا
+/// عن سابقه، فلا يطابق المماس المنحنى ولا تختفي العناصر فوق بعضها.
+const DEFAULT_PALETTE: [Rgb; 8] = [
+    [38, 110, 220], [220, 50, 47], [22, 160, 90], [240, 130, 40],
+    [150, 80, 200], [0, 150, 180], [212, 160, 32], [240, 100, 160],
+];
+fn darkened(c: Rgb, k: f64) -> Rgb {
+    c.map(|v| (v as f64 * k).clamp(0.0, 255.0) as u8)
+}
+
+/// خطوة تدريج «لطيفة» ١/٢/٥×١٠^ن لشبكة المحاور عند أي تقريب.
+fn nice_step(raw: f64) -> f64 {
+    if !raw.is_finite() || raw <= 0.0 { return 1.0; }
+    let pow = 10f64.powf(raw.log10().floor());
+    for m in [1.0, 2.0, 5.0, 10.0] {
+        if m * pow >= raw { return m * pow; }
+    }
+    10.0 * pow
+}
+
 // ============================== المشهد ==============================
 
 #[derive(Clone)]
@@ -1170,14 +1249,101 @@ fn scene_uses_time(scene: &Scene) -> bool {
     })
 }
 
+/// حدود رسم 2D للاحتواء التلقائي: (مركز س، مركز ص، نصف المدى).
+/// المدى لا يقل عن الافتراضي ٦٫٥، ويتسع بهامش ١٠٪ إن خرج شكل/منحنى
+/// عنه حتى لا تُقصّ الحواف على شاشة موبايل طولية.
+fn scene_bounds_2d(scene: &Scene) -> (f64, f64, f64) {
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    let mut grow = |x: f64, y: f64| {
+        if x.is_finite() && y.is_finite() && x.abs() <= 60.0 && y.abs() <= 60.0 {
+            lo[0] = lo[0].min(x); lo[1] = lo[1].min(y);
+            hi[0] = hi[0].max(x); hi[1] = hi[1].max(y);
+        }
+    };
+    for drawn in &scene.drawn {
+        match drawn {
+            Drawn::Curve2D { expr, env, .. } => {
+                for i in 0..=240 {
+                    let x = -6.5 + 13.0 * i as f64 / 240.0;
+                    let y = eval_at(expr, env, x, 0.0, 0.0);
+                    // لا ندع فرعًا هاربًا لخط تقارب يبتلع المشهد كله:
+                    // المنحنى غير المحدود يُقاس داخل نافذة العرض الافتراضية
+                    if y.is_finite() && y.abs() <= 6.5 { grow(x, y); }
+                }
+            }
+            Drawn::Polar { expr, env, .. } => {
+                for i in 0..=240 {
+                    let th = 2.0 * std::f64::consts::PI * i as f64 / 240.0;
+                    let r = eval_at(expr, env, th, 0.0, 0.0);
+                    if r.is_finite() && r.abs() <= 20.0 {
+                        grow(r * th.cos(), r * th.sin());
+                    }
+                }
+            }
+            Drawn::Implicit2D { expr, env, .. } => {
+                // مسح إشارة خشن حتى ±٢٠: أين يعبر الحقل الصفر؟
+                let n = 80usize;
+                let mut prev_row: Vec<f64> = Vec::new();
+                for j in 0..=n {
+                    let y = 20.0 - 40.0 * j as f64 / n as f64;
+                    let mut prev = f64::NAN;
+                    for i in 0..=n {
+                        let x = -20.0 + 40.0 * i as f64 / n as f64;
+                        let v = eval_at(expr, env, x, y, 0.0);
+                        if v.is_finite() {
+                            if prev.is_finite() && (prev < 0.0) != (v < 0.0) {
+                                grow(x, y);
+                            }
+                            if j > 0 && prev_row[i].is_finite()
+                                && (prev_row[i] < 0.0) != (v < 0.0) {
+                                grow(x, y);
+                            }
+                        }
+                        prev = v;
+                        if j == 0 { prev_row.push(v); } else { prev_row[i] = v; }
+                    }
+                }
+            }
+            Drawn::Shape(shape, _) => match shape {
+                Shape2D::Segment(a, b) => { grow(a[0], a[1]); grow(b[0], b[1]); }
+                Shape2D::Ray(a, _) => grow(a[0], a[1]),
+                Shape2D::Polygon(pts, _) | Shape2D::Points(pts) => {
+                    for q in pts { grow(q[0], q[1]); }
+                }
+                Shape2D::Circle(c, r) => {
+                    grow(c[0] - r, c[1] - r); grow(c[0] + r, c[1] + r);
+                }
+                Shape2D::AreaUnder { expr, env, a, b, .. } => {
+                    grow(*a, 0.0); grow(*b, 0.0);
+                    for i in 0..=80 {
+                        let x = a + (b - a) * i as f64 / 80.0;
+                        let y = eval_at(expr, env, x, 0.0, 0.0);
+                        if y.is_finite() && y.abs() <= 30.0 { grow(x, y); }
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+    if !lo[0].is_finite() { return (0.0, 0.0, 6.5); }
+    // احتواء الأصل دائمًا حتى تبقى المحاور ظاهرة
+    lo[0] = lo[0].min(0.0); lo[1] = lo[1].min(0.0);
+    hi[0] = hi[0].max(0.0); hi[1] = hi[1].max(0.0);
+    let center = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+    let half = ((hi[0] - lo[0]) / 2.0).max((hi[1] - lo[1]) / 2.0);
+    (center[0], center[1], (half * 1.10).max(6.5))
+}
+
 /// معلومات المشهد للواجهة (JSON): المنزلقات وهل يستخدم «زمن».
 fn scene_info_json(interp: &Interp) -> String {
     let sliders: Vec<String> = interp.scene.sliders.iter().map(|s| format!(
         "{{\"name\":\"{}\",\"min\":{},\"max\":{},\"step\":{},\"value\":{}}}",
         s.name, s.min, s.max, s.step, s.value)).collect();
-    format!("{{\"sliders\":[{}],\"usesTime\":{},\"drawn\":{},\"view\":\"{}\"}}",
+    let (bcx, bcy, brange) = scene_bounds_2d(&interp.scene);
+    format!("{{\"sliders\":[{}],\"usesTime\":{},\"drawn\":{},\"view\":\"{}\",\
+             \"bounds2d\":{{\"cx\":{},\"cy\":{},\"range\":{}}}}}",
         sliders.join(","), scene_uses_time(&interp.scene),
-        interp.scene.drawn.len(), scene_view(&interp.scene))
+        interp.scene.drawn.len(), scene_view(&interp.scene), bcx, bcy, brange)
 }
 
 // ============================== المفسر ==============================
@@ -1200,6 +1366,7 @@ struct Interp {
     cur_line: usize,
     call_depth: usize,
     digits_eastern: bool,
+    color_cursor: usize,
 }
 
 /// حد خطوات التنفيذ: يمنع تجمّد المتصفح بحلقة لانهائية أو فترة ضخمة.
@@ -1237,7 +1404,7 @@ impl Interp {
         Interp { vars, funcs: HashMap::new(), math_funcs: HashMap::new(),
                  scene: Scene::default(), output: Vec::new(),
                  overrides: HashMap::new(), steps: 0, cur_line: 1,
-                 call_depth: 0, digits_eastern: false }
+                 call_depth: 0, digits_eastern: false, color_cursor: 0 }
     }
 
     fn run(&mut self, stmts: &[Stmt]) -> Result<(), String> {
@@ -1380,6 +1547,21 @@ impl Interp {
         Ok(Flow::Normal)
     }
 
+    /// لون افتراضي متباين عن آخر عنصر مرسوم (لوحة دوّارة)
+    fn next_default_color(&mut self) -> Rgb {
+        let last = self.scene.drawn.last().map(|d| match d {
+            Drawn::Curve2D { color, .. } | Drawn::Implicit2D { color, .. }
+            | Drawn::Polar { color, .. } | Drawn::Surface { color, .. }
+            | Drawn::Implicit3D { color, .. } | Drawn::Solid(_, color)
+            | Drawn::Shape(_, color) => *color,
+        });
+        for _ in 0..DEFAULT_PALETTE.len() {
+            let c = DEFAULT_PALETTE[self.color_cursor % DEFAULT_PALETTE.len()];
+            self.color_cursor += 1;
+            if Some(c) != last { return c; }
+        }
+        DEFAULT_PALETTE[0]
+    }
     fn color_of(&mut self, c: &Option<Expr>, default: Rgb) -> Result<Rgb, String> {
         Ok(self.color_or_gradient(c, default)?.0)
     }
@@ -1396,9 +1578,18 @@ impl Interp {
         }
     }
 
+    fn push_drawn(&mut self, drawn: Drawn) -> Result<(), String> {
+        if self.scene.drawn.len() >= MAX_SCENE_ITEMS {
+            return Err(format!(
+                "تجاوز المشهد الحد الأقصى لعناصر الرسم ({MAX_SCENE_ITEMS} عنصرًا)؛ \
+                 قلّل عدد العناصر لحماية ذاكرة الجهاز"));
+        }
+        self.scene.drawn.push(drawn);
+        Ok(())
+    }
     fn push_equation(&mut self, lhs0: &Expr, rhs0: &Expr,
                      env: HashMap<String, Value>, color: Rgb,
-                     gradient: Option<Gradient>) {
+                     gradient: Option<Gradient>) -> Result<(), String> {
         // تضمين الدوال الرياضية المعرّفة من المستخدم في الـIR نفسه،
         // فتُترجم المعادلة إلى شيدر GPU بدل التراجع إلى PNG.
         let lhs_in = inline_math(lhs0, &self.math_funcs, 0);
@@ -1421,7 +1612,7 @@ impl Interp {
             _ if used.contains("ع") => Drawn::Implicit3D { expr: diff, env, color },
             _ => Drawn::Implicit2D { expr: diff, env, color },
         };
-        self.scene.drawn.push(drawn);
+        self.push_drawn(drawn)
     }
 
     fn exec_draw(&mut self, item: &DrawItem) -> Result<(), String> {
@@ -1429,17 +1620,21 @@ impl Interp {
             DrawItem::Equation { lhs, rhs, color } => {
                 // سطح بلا لون محدد: تدرج الارتفاع؛ و«بلون حراري» يختار تدرجه
                 let none_given = color.is_none();
+                let fallback = if none_given { self.next_default_color() }
+                    else { [38, 110, 220] };
                 let (color, gradient) =
-                    self.color_or_gradient(color, [38, 110, 220])?;
+                    self.color_or_gradient(color, fallback)?;
                 let gradient = gradient.or(
                     if none_given { Some(Gradient::Height) } else { None });
                 let env = self.vars.clone();
-                self.push_equation(lhs, rhs, env, color, gradient);
+                self.push_equation(lhs, rhs, env, color, gradient)?;
             }
             DrawItem::Value { expr, color, at } => {
                 let color_expr_none = color.is_none();
+                let fallback = if color_expr_none { self.next_default_color() }
+                    else { [212, 160, 32] };
                 let (color, gradient) =
-                    self.color_or_gradient(color, [212, 160, 32])?;
+                    self.color_or_gradient(color, fallback)?;
                 let v = self.eval(expr)?;
                 match v {
                     Value::Solid(s) => {
@@ -1459,24 +1654,24 @@ impl Interp {
                                 solid = Solid::Translate(Box::new(solid), t);
                             }
                         }
-                        self.scene.drawn.push(Drawn::Solid(solid, color));
+                        self.push_drawn(Drawn::Solid(solid, color))?;
                     }
                     Value::Equation(lhs, rhs, env, stored) => {
                         let g = gradient.or(stored).or(
                             if color_expr_none { Some(Gradient::Height) } else { None });
-                        self.push_equation(&lhs, &rhs, env, color, g);
+                        self.push_equation(&lhs, &rhs, env, color, g)?;
                     }
                     Value::Shape(shape) => {
-                        let c = if color_expr_none { [38, 110, 220] } else { color };
-                        self.scene.drawn.push(Drawn::Shape(*shape, c));
+                        let c = color;
+                        self.push_drawn(Drawn::Shape(*shape, c))?;
                     }
                     // العدد المركب على مستوى أرجاند: نقطة وقطعة من نقطة الأصل
                     Value::Complex(a, b) => {
-                        let c = if color_expr_none { [220, 50, 47] } else { color };
-                        self.scene.drawn.push(Drawn::Shape(
-                            Shape2D::Segment([0.0, 0.0], [a, b]), c));
-                        self.scene.drawn.push(Drawn::Shape(
-                            Shape2D::Points(vec![[a, b]]), c));
+                        let c = color;
+                        self.push_drawn(Drawn::Shape(
+                            Shape2D::Segment([0.0, 0.0], [a, b]), c))?;
+                        self.push_drawn(Drawn::Shape(
+                            Shape2D::Points(vec![[a, b]]), c))?;
                     }
                     other => self.output.push(other.display()),
                 }
@@ -1610,26 +1805,53 @@ fn dyn_of(e: &Expr, vars: &HashMap<String, Value>,
 // ================= مكتبات المرحلة 2 (هندسة/تحليل/جبر/إحصاء) =================
 // كلها داخل نواة Rust std فقط، وبمصطلحات منهج الرياضيات المصري بالضبط.
 
-/// التكامل المحدد عدديًا (قاعدة سمبسون) — المساحة تحت المنحنى
+/// التكامل المحدد عدديًا: سمبسون تكيفي (f64) يتعمق حيث ينحني المنحنى
+/// حتى خطأ ~١e-١٠، بدل خطوة ثابتة تضيع الدقة عند القمم الحادة.
 fn integral(expr: &Expr, env: &HashMap<String, Value>, a: f64, b: f64) -> f64 {
-    let n = 2000usize;
-    let h = (b - a) / n as f64;
-    let mut sum = 0.0;
-    for i in 0..=n {
-        let x = a + h * i as f64;
-        let f = eval_at(expr, env, x, 0.0, 0.0);
-        if f.is_nan() { continue; }
-        let w = if i == 0 || i == n { 1.0 } else if i % 2 == 1 { 4.0 } else { 2.0 };
-        sum += w * f;
+    fn simpson(fa: f64, fm: f64, fb: f64, a: f64, b: f64) -> f64 {
+        (b - a) / 6.0 * (fa + 4.0 * fm + fb)
     }
-    sum * h / 3.0
+    fn adapt(expr: &Expr, env: &HashMap<String, Value>, a: f64, b: f64,
+             fa: f64, fm: f64, fb: f64, whole: f64, tol: f64, depth: usize) -> f64 {
+        let m = (a + b) / 2.0;
+        let lm = (a + m) / 2.0;
+        let rm = (m + b) / 2.0;
+        let flm = eval_at(expr, env, lm, 0.0, 0.0);
+        let frm = eval_at(expr, env, rm, 0.0, 0.0);
+        let left = simpson(fa, flm, fm, a, m);
+        let right = simpson(fm, frm, fb, m, b);
+        let err = left + right - whole;
+        if depth == 0 || !err.is_finite() || err.abs() <= 15.0 * tol {
+            // تصحيح ريتشاردسون: يرفع رتبة الدقة درجتين
+            let v = left + right + err / 15.0;
+            return if v.is_finite() { v } else { 0.0 };
+        }
+        adapt(expr, env, a, m, fa, flm, fm, left, tol / 2.0, depth - 1)
+            + adapt(expr, env, m, b, fm, frm, fb, right, tol / 2.0, depth - 1)
+    }
+    if a == b { return 0.0; }
+    let (a, b, sign) = if a < b { (a, b, 1.0) } else { (b, a, -1.0) };
+    let m = (a + b) / 2.0;
+    let fa = eval_at(expr, env, a, 0.0, 0.0);
+    let fm = eval_at(expr, env, m, 0.0, 0.0);
+    let fb = eval_at(expr, env, b, 0.0, 0.0);
+    // عند تفرد طرفي (مثل ١/جذر س عند صفر) نبدأ من جوار صغير جدًا
+    let fa = if fa.is_finite() { fa }
+        else { eval_at(expr, env, a + (b - a) * 1e-9, 0.0, 0.0) };
+    let fb = if fb.is_finite() { fb }
+        else { eval_at(expr, env, b - (b - a) * 1e-9, 0.0, 0.0) };
+    let whole = simpson(fa, fm, fb, a, b);
+    sign * adapt(expr, env, a, b, fa, fm, fb, whole,
+                 1e-10 * (1.0 + whole.abs()), 18)
 }
 
-/// المشتقة عدديًا عند نقطة (ميل المماس) بفرق مركزي
+/// المشتقة عدديًا عند نقطة (ميل المماس): فرق مركزي خماسي النقاط
+/// بخطوة متكيفة مع مقدار س — دقة أعلى بكثير من فرق بسيط.
 fn derivative_at(expr: &Expr, env: &HashMap<String, Value>, x: f64) -> f64 {
-    let h = 1e-5;
-    (eval_at(expr, env, x + h, 0.0, 0.0) - eval_at(expr, env, x - h, 0.0, 0.0))
-        / (2.0 * h)
+    let h = 1e-4 * (1.0 + x.abs());
+    let f = |t: f64| eval_at(expr, env, t, 0.0, 0.0);
+    (-f(x + 2.0 * h) + 8.0 * f(x + h) - 8.0 * f(x - h) + f(x - 2.0 * h))
+        / (12.0 * h)
 }
 
 fn polygon_area(pts: &[[f64; 2]]) -> f64 {
@@ -1695,6 +1917,7 @@ fn solid_measure(s: &Solid) -> Option<(f64, f64, Option<f64>)> {
         Solid::Arrow(..) | Solid::Boolean(..) => return None,
     })
 }
+
 
 /// قياس شكل ثنائي: (المساحة، المحيط)
 fn shape_measure(s: &Shape2D) -> Option<(f64, f64)> {
@@ -2064,7 +2287,10 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                         Value::Shape(Box::new(Shape2D::AreaUnder {
                             expr: f_expr, env: vars.clone(),
                             a: nums[0], b: nums[1],
-                            riemann: nums.get(2).map(|n| (*n as usize).max(1)),
+                            riemann: match nums.get(2) {
+                                Some(n) => Some(checked_count(*n, 1, 2_000, "مستطيلات")?),
+                                None => None,
+                            },
                         }))
                     }
                 });
@@ -2186,8 +2412,7 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                 }
                 "مضلع_منتظم" => {
                     need(2)?;
-                    let n = nums[0] as usize;
-                    if n < 3 { return Err("المضلع المنتظم ٣ أضلاع على الأقل".into()); }
+                    let n = checked_count(nums[0], 3, 10_000, "مضلع_منتظم")?;
                     let center = if vals.len() >= 3 {
                         point2(&vals, 2).unwrap_or([0.0, 0.0])
                     } else { [0.0, 0.0] };
@@ -2347,11 +2572,15 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                 | "تباين" | "مدي" | "المدي" => {
                     let mut data = arg_list(&vals)?;
                     if data.is_empty() { return Err("قائمة بيانات فارغة".into()); }
+                    if data.iter().any(|v| !v.is_finite()) {
+                        return Err("البيانات الإحصائية تحتاج أعدادًا منتهية؛ \
+                                    وُجدت قيمة غير معرّفة أو لا نهائية".into());
+                    }
                     let mean = data.iter().sum::<f64>() / data.len() as f64;
                     Ok(match name.as_str() {
                         "متوسط" | "الوسط_الحسابي" | "وسط_حسابي" | "وسط" => Value::Num(mean),
                         "وسيط" => {
-                            data.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                            data.sort_by(|a, b| a.total_cmp(b));
                             let n = data.len();
                             Value::Num(if n % 2 == 1 { data[n / 2] }
                                        else { (data[n / 2 - 1] + data[n / 2]) / 2.0 })
@@ -2510,10 +2739,8 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                 // عاملي العدد ن! بمصطلح المنهج «مضروب العدد»
                 "عاملي" => {
                     need(1)?;
-                    if nums[0] < 0.0 || nums[0].fract() != 0.0 {
-                        return Err("العاملي لعدد صحيح غير سالب".into());
-                    }
-                    Ok(Value::Num((1..=nums[0] as u64)
+                    let n = checked_count(nums[0], 0, 170, "عاملي")?;
+                    Ok(Value::Num((1..=n as u64)
                         .map(|i| i as f64).product()))
                 }
                 // القانون العام لحل المعادلة التربيعية والمميز
@@ -2597,15 +2824,16 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
             match (&base, name.as_str()) {
                 (Value::Shape(s), "مستطيلات") => {
                     let n = match args.first() {
-                        Some(a) => eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?
-                            .as_num()? as usize,
+                        Some(a) => checked_count(
+                            eval_expr_xyz(a, vars, interp.as_deref_mut(), xyz)?
+                                .as_num()?, 1, 2_000, "مستطيلات")?,
                         None => return Err("«مستطيلات» تحتاج عددًا".into()),
                     };
                     return Ok(match &**s {
                         Shape2D::AreaUnder { expr, env, a, b, .. } =>
                             Value::Shape(Box::new(Shape2D::AreaUnder {
                                 expr: expr.clone(), env: env.clone(),
-                                a: *a, b: *b, riemann: Some(n.max(1)) })),
+                                a: *a, b: *b, riemann: Some(n) })),
                         _ => return Err(
                             "«مستطيلات» للمساحة تحت المنحنى فقط".into()),
                     });
@@ -2761,21 +2989,47 @@ impl Canvas {
         }
     }
     fn disc(&mut self, cx: f64, cy: f64, r: f64, c: Rgb) {
-        let r_i = r.ceil() as i32;
-        for dy in -r_i..=r_i {
-            for dx in -r_i..=r_i {
-                if (dx * dx + dy * dy) as f64 <= r * r {
-                    self.set(cx as i32 + dx, cy as i32 + dy, c);
+        if !cx.is_finite() || !cy.is_finite() || !r.is_finite() || r < 0.0 {
+            return;
+        }
+        // قصّ على حدود اللوحة قبل التكرار: دائرة عملاقة لا تدور ملايين المرات
+        let x_min = ((cx - r).floor() as i64).clamp(0, self.w as i64 - 1);
+        let x_max = ((cx + r).ceil() as i64).clamp(0, self.w as i64 - 1);
+        let y_min = ((cy - r).floor() as i64).clamp(0, self.h as i64 - 1);
+        let y_max = ((cy + r).ceil() as i64).clamp(0, self.h as i64 - 1);
+        if cx + r < 0.0 || cx - r > self.w as f64
+            || cy + r < 0.0 || cy - r > self.h as f64 { return; }
+        for py in y_min..=y_max {
+            for px in x_min..=x_max {
+                let (dx, dy) = (px as f64 - cx, py as f64 - cy);
+                if dx * dx + dy * dy <= r * r {
+                    self.set(px as i32, py as i32, c);
                 }
             }
         }
     }
     fn line(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, c: Rgb, thick: f64) {
-        let steps = ((x1 - x0).abs().max((y1 - y0).abs()) * 2.0).ceil() as i32;
-        if steps <= 0 { self.disc(x0, y0, thick, c); return; }
+        // قصّ Liang-Barsky على مستطيل اللوحة قبل حلقة الرسم
+        let (mut ax, mut ay, mut bx, mut by) = (x0, y0, x1, y1);
+        let (dx, dy) = (bx - ax, by - ay);
+        let (mut t0, mut t1) = (0.0f64, 1.0f64);
+        for (p, q) in [(-dx, ax), (dx, self.w as f64 - ax),
+                       (-dy, ay), (dy, self.h as f64 - ay)] {
+            if p.abs() < 1e-12 {
+                if q < 0.0 { return; }
+            } else {
+                let t = q / p;
+                if p < 0.0 { t0 = t0.max(t); } else { t1 = t1.min(t); }
+                if t0 > t1 { return; }
+            }
+        }
+        bx = ax + dx * t1; by = ay + dy * t1;
+        ax += dx * t0; ay += dy * t0;
+        let steps = (((bx - ax).abs().max((by - ay).abs())) * 2.0).ceil() as i32;
+        if steps <= 0 { self.disc(ax, ay, thick, c); return; }
         for i in 0..=steps {
             let t = i as f64 / steps as f64;
-            self.disc(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, thick, c);
+            self.disc(ax + (bx - ax) * t, ay + (by - ay) * t, thick, c);
         }
     }
     fn blend(&mut self, x: i32, y: i32, c: Rgb, alpha: f64) {
@@ -2783,7 +3037,91 @@ impl Canvas {
             let i = y as usize * self.w + x as usize;
             for k in 0..3 {
                 self.px[i][k] = (self.px[i][k] as f64 * (1.0 - alpha)
-                    + c[k] as f64 * alpha) as u8;
+                    + c[k] as f64 * alpha + 0.5).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    /// مزج بتغطية بكسل فرعية (Subpixel AA): الحافة تتدرج بدل التعرج
+    fn blend_aa(&mut self, x: i32, y: i32, c: Rgb, alpha: f64) {
+        let a = alpha.clamp(0.0, 1.0);
+        if a <= 0.0 { return; }
+        // تنعيم smoothstep حول الحافة
+        self.blend(x, y, c, a * a * (3.0 - 2.0 * a));
+    }
+    fn disc_aa(&mut self, cx: f64, cy: f64, r: f64, c: Rgb) {
+        if !cx.is_finite() || !cy.is_finite() || !r.is_finite() { return; }
+        let x_min = ((cx - r - 1.0).floor() as i64).clamp(0, self.w as i64 - 1);
+        let x_max = ((cx + r + 1.0).ceil() as i64).clamp(0, self.w as i64 - 1);
+        let y_min = ((cy - r - 1.0).floor() as i64).clamp(0, self.h as i64 - 1);
+        let y_max = ((cy + r + 1.0).ceil() as i64).clamp(0, self.h as i64 - 1);
+        for py64 in y_min..=y_max {
+            for px64 in x_min..=x_max {
+                let px = px64 as i32;
+                let py = py64 as i32;
+                let d = ((px as f64 + 0.5 - cx).powi(2)
+                    + (py as f64 + 0.5 - cy).powi(2)).sqrt();
+                self.blend_aa(px, py, c, r + 0.5 - d);
+            }
+        }
+    }
+    /// خط منعم الحواف: تغطية كل بكسل من مسافته إلى القطعة
+    fn line_aa(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, c: Rgb, radius: f64) {
+        let pad = radius + 1.0;
+        // قصّ صندوق الخط على اللوحة: خط بطول مليار لا يدور إلا على بكسلاتها
+        let (min_x, max_x) = (((x0.min(x1) - pad).floor() as i64)
+                                  .clamp(0, self.w as i64 - 1) as i32,
+                              ((x0.max(x1) + pad).ceil() as i64)
+                                  .clamp(0, self.w as i64 - 1) as i32);
+        let (min_y, max_y) = (((y0.min(y1) - pad).floor() as i64)
+                                  .clamp(0, self.h as i64 - 1) as i32,
+                              ((y0.max(y1) + pad).ceil() as i64)
+                                  .clamp(0, self.h as i64 - 1) as i32);
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let len2 = (dx * dx + dy * dy).max(1e-12);
+        for py in min_y..=max_y {
+            for px in min_x..=max_x {
+                let (qx, qy) = (px as f64 + 0.5, py as f64 + 0.5);
+                let t = (((qx - x0) * dx + (qy - y0) * dy) / len2).clamp(0.0, 1.0);
+                let d = ((qx - x0 - dx * t).powi(2)
+                    + (qy - y0 - dy * t).powi(2)).sqrt();
+                self.blend_aa(px, py, c, radius + 0.5 - d);
+            }
+        }
+    }
+    /// رقم صغير ٣×٥ لأرقام تدريج PNG (بلا خط خارجي، std فقط)
+    fn digit(&mut self, x: i32, y: i32, text: &str, c: Rgb) {
+        const GLYPHS: [[&str; 5]; 10] = [
+            ["###", "#.#", "#.#", "#.#", "###"],
+            [".#.", "##.", ".#.", ".#.", "###"],
+            ["##.", "..#", ".#.", "#..", "###"],
+            ["##.", "..#", ".#.", "..#", "##."],
+            ["#.#", "#.#", "###", "..#", "..#"],
+            ["###", "#..", "##.", "..#", "##."],
+            [".##", "#..", "##.", "#.#", ".#."],
+            ["###", "..#", ".#.", ".#.", ".#."],
+            [".#.", "#.#", ".#.", "#.#", ".#."],
+            [".#.", "#.#", ".##", "..#", "##."],
+        ];
+        let mut cx = x;
+        for ch in text.chars() {
+            if ch == '-' || ch == '−' {
+                for dx in 0..6 { self.blend(cx + dx, y + 5, c, 0.9); }
+                cx += 8;
+            } else if ch == '.' || ch == '٫' {
+                self.blend(cx + 2, y + 9, c, 0.9);
+                cx += 5;
+            } else if let Some(d) = ch.to_digit(10) {
+                for (row, line) in GLYPHS[d as usize].iter().enumerate() {
+                    for (col, cell) in line.chars().enumerate() {
+                        if cell == '#' {
+                            for sy in 0..2 { for sx in 0..2 {
+                                self.blend(cx + col as i32 * 2 + sx,
+                                           y + row as i32 * 2 + sy, c, 0.9);
+                            }}
+                        }
+                    }
+                }
+                cx += 8;
             }
         }
     }
@@ -2803,201 +3141,368 @@ fn eval_at(expr: &Expr, env: &HashMap<String, Value>, s: f64, p: f64, a: f64) ->
     }
 }
 
+
+/// عينات متكيفة مع الانحناء: تقسيم متكرر حتى ينحرف وسط القطعة عن
+/// الوتر أقل من tol، وقطع صريح عند خطوط التقارب (قفزة/لانهاية)
+/// فلا يصل خط وهمي بين فرعي ظا أو ١/س. الناتج قطع منفصلة.
+fn adaptive_segments<F: Fn(f64) -> Option<(f64, f64)>>(
+    f: &F, a: f64, b: f64, tol: f64, max_jump: f64) -> Vec<Vec<(f64, f64)>> {
+    fn rec<F: Fn(f64) -> Option<(f64, f64)>>(
+        f: &F, a: f64, pa: Option<(f64, f64)>, b: f64, pb: Option<(f64, f64)>,
+        tol: f64, max_jump: f64, depth: usize,
+        out: &mut Vec<Option<(f64, f64)>>) {
+        let m = (a + b) / 2.0;
+        let pm = f(m);
+        let need = match (pa, pm, pb) {
+            (Some(pa), Some(pm), Some(pb)) => {
+                let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
+                let len = (dx * dx + dy * dy).sqrt().max(1e-12);
+                let dev = ((pm.0 - pa.0) * dy - (pm.1 - pa.1) * dx).abs() / len;
+                dev > tol || len > max_jump
+            }
+            _ => true,
+        };
+        if need && depth > 0 {
+            rec(f, a, pa, m, pm, tol, max_jump, depth - 1, out);
+            rec(f, m, pm, b, pb, tol, max_jump, depth - 1, out);
+            return;
+        }
+        // عند أعمق تقسيم: قفزة كبيرة = خط تقارب، اقطع ولا تصل الفرعين
+        if let (Some(pa), Some(pb)) = (pa, pb) {
+            let jump = ((pb.0 - pa.0).powi(2) + (pb.1 - pa.1).powi(2)).sqrt();
+            if jump > max_jump { out.push(None); }
+        }
+        out.push(pb);
+    }
+    let mut seq: Vec<Option<(f64, f64)>> = vec![f(a)];
+    rec(f, a, f(a), b, f(b), tol, max_jump, 14, &mut seq);
+    let mut segs: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut cur: Vec<(f64, f64)> = Vec::new();
+    for pt in seq {
+        match pt {
+            Some(p) => {
+                if cur.last().map(|q| (q.0 - p.0).abs() + (q.1 - p.1).abs() > 1e-12)
+                    .unwrap_or(true) {
+                    cur.push(p);
+                }
+            }
+            None => {
+                if cur.len() >= 2 { segs.push(std::mem::take(&mut cur)); }
+                else { cur.clear(); }
+            }
+        }
+    }
+    if cur.len() >= 2 { segs.push(cur); }
+    segs
+}
+
+/// Marching Squares بدقة عالية وحسم الخلية السرجية بإشارة المركز:
+/// قطع مستقيمة على منحنى f(س،ص)=٠ داخل مربع المركز±المدى.
+fn marching_squares(expr: &Expr, env: &HashMap<String, Value>,
+                    center: (f64, f64), range: f64, n: usize)
+    -> Vec<((f64, f64), (f64, f64))> {
+    let mut grid = vec![0.0f64; (n + 1) * (n + 1)];
+    for j in 0..=n {
+        for i in 0..=n {
+            let x = center.0 - range + 2.0 * range * i as f64 / n as f64;
+            let y = center.1 + range - 2.0 * range * j as f64 / n as f64;
+            grid[j * (n + 1) + i] = eval_at(expr, env, x, y, 0.0);
+        }
+    }
+    let pt = |i: usize, j: usize| -> (f64, f64) {
+        (center.0 - range + 2.0 * range * i as f64 / n as f64,
+         center.1 + range - 2.0 * range * j as f64 / n as f64)
+    };
+    let mut out = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+            let vals: Vec<f64> = corners.iter()
+                .map(|&(x, y)| grid[y * (n + 1) + x]).collect();
+            if vals.iter().any(|v| !v.is_finite()) { continue; }
+            let mut crossings: Vec<Option<(f64, f64)>> = vec![None; 4];
+            for k in 0..4 {
+                let (x0, y0) = corners[k];
+                let (x1, y1) = corners[(k + 1) % 4];
+                let (v0, v1) = (vals[k], vals[(k + 1) % 4]);
+                if (v0 < 0.0) != (v1 < 0.0) {
+                    let t = v0 / (v0 - v1);
+                    let (a, b) = (pt(x0, y0), pt(x1, y1));
+                    crossings[k] = Some((a.0 + (b.0 - a.0) * t,
+                                         a.1 + (b.1 - a.1) * t));
+                }
+            }
+            let present: Vec<usize> = (0..4).filter(|&k| crossings[k].is_some()).collect();
+            match present.len() {
+                2 => out.push((crossings[present[0]].unwrap(),
+                               crossings[present[1]].unwrap())),
+                4 => {
+                    // خلية سرجية: إشارة المركز تحسم أي القطرين متصل
+                    let (mx, my) = ((pt(i, j).0 + pt(i + 1, j).0) / 2.0,
+                                    (pt(i, j).1 + pt(i, j + 1).1) / 2.0);
+                    let vc = eval_at(expr, env, mx, my, 0.0);
+                    let pairs = if (vc < 0.0) == (vals[0] < 0.0) {
+                        [(0, 1), (2, 3)]
+                    } else {
+                        [(3, 0), (1, 2)]
+                    };
+                    for (a, b) in pairs {
+                        out.push((crossings[a].unwrap(), crossings[b].unwrap()));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// لوحة ثنائية الأبعاد: محاور س/ص، منحنيات صريحة وقطبية وضمنية (Marching Squares).
 fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: usize) {
     cv.rect(ox, oy, ox + w, oy + h, [250, 250, 247]);
-    let range = 6.5f64;
-    // مقياس موحّد للمحورين حتى تبقى الدائرة دائرة
+    let (bcx, bcy, range) = scene_bounds_2d(scene);
+    // مقياس موحّد للمحورين حتى تبقى الدائرة دائرة، واحتواء تلقائي بهامش
     let scale = (w.min(h) as f64) / (2.0 * range);
     let cx = ox as f64 + w as f64 / 2.0;
     let cy = oy as f64 + h as f64 / 2.0;
+    let half_x = range * w as f64 / w.min(h) as f64;
+    let half_y = range * h as f64 / w.min(h) as f64;
     let to_px = |s: f64, p: f64| -> (f64, f64) {
-        (cx + s * scale, cy - p * scale)
+        (cx + (s - bcx) * scale, cy - (p - bcy) * scale)
     };
-    // شبكة ومحاور
-    for g in -6..=6 {
-        let (x, _) = to_px(g as f64, 0.0);
-        let (_, y) = to_px(0.0, g as f64);
-        let c = if g == 0 { [90, 90, 90] } else { [225, 228, 232] };
-        cv.line(x, oy as f64, x, (oy + h) as f64, c, if g == 0 { 1.2 } else { 0.6 });
-        cv.line(ox as f64, y, (ox + w) as f64, y, c, if g == 0 { 1.2 } else { 0.6 });
+    let major = if range <= 7.5 { 1.0 } else { nice_step(range / 5.0) };
+    let minor = major / 5.0;
+    if scene.show_axes {
+        // شبكة فرعية خافتة ثم رئيسية، بخطوط منعمّة الحواف
+        let draw_grid = |cv: &mut Canvas, step: f64, color: Rgb, radius: f64| {
+            let mut v = ((bcx - half_x) / step).ceil() * step;
+            while v <= bcx + half_x {
+                if v.abs() > step * 0.01 {
+                    let (x, _) = to_px(v, 0.0);
+                    cv.line_aa(x, oy as f64, x, (oy + h) as f64, color, radius);
+                }
+                v += step;
+            }
+            let mut v = ((bcy - half_y) / step).ceil() * step;
+            while v <= bcy + half_y {
+                if v.abs() > step * 0.01 {
+                    let (_, y) = to_px(0.0, v);
+                    cv.line_aa(ox as f64, y, (ox + w) as f64, y, color, radius);
+                }
+                v += step;
+            }
+        };
+        draw_grid(cv, minor, [238, 240, 243], 0.45);
+        draw_grid(cv, major, [218, 222, 229], 0.55);
+        // محورا السينات والصادات مع أسهم وشرطات تدريج
+        let (x0, y0) = to_px(0.0, 0.0);
+        let axis_c = [70, 76, 90];
+        if y0 >= oy as f64 && y0 <= (oy + h) as f64 {
+            cv.line_aa(ox as f64, y0, (ox + w) as f64, y0, axis_c, 1.0);
+            // سهم محور السينات عند الطرف الأيمن
+            let ex = (ox + w) as f64 - 2.0;
+            cv.line_aa(ex, y0, ex - 11.0, y0 - 5.0, axis_c, 1.0);
+            cv.line_aa(ex, y0, ex - 11.0, y0 + 5.0, axis_c, 1.0);
+            let mut v = ((bcx - half_x) / major).ceil() * major;
+            while v <= bcx + half_x {
+                if v.abs() > major * 0.01 {
+                    let (x, _) = to_px(v, 0.0);
+                    cv.line_aa(x, y0 - 5.0, x, y0 + 5.0, axis_c, 0.9);
+                }
+                v += major;
+            }
+        }
+        if x0 >= ox as f64 && x0 <= (ox + w) as f64 {
+            cv.line_aa(x0, oy as f64, x0, (oy + h) as f64, axis_c, 1.0);
+            let ey = oy as f64 + 2.0;
+            cv.line_aa(x0, ey, x0 - 5.0, ey + 11.0, axis_c, 1.0);
+            cv.line_aa(x0, ey, x0 + 5.0, ey + 11.0, axis_c, 1.0);
+            let mut v = ((bcy - half_y) / major).ceil() * major;
+            while v <= bcy + half_y {
+                if v.abs() > major * 0.01 {
+                    let (_, y) = to_px(0.0, v);
+                    cv.line_aa(x0 - 5.0, y, x0 + 5.0, y, axis_c, 0.9);
+                }
+                v += major;
+            }
+        }
     }
+    let tol = 0.35 / scale; // انحراف أقل من ثلث بكسل
     for drawn in &scene.drawn {
         match drawn {
             Drawn::Curve2D { expr, env, color } => {
-                let mut prev: Option<(f64, f64)> = None;
-                for i in 0..=800 {
-                    let s = -range + 2.0 * range * i as f64 / 800.0;
-                    let p = eval_at(expr, env, s, 0.0, 0.0);
-                    if p.is_nan() || p.abs() > range * 1.2 { prev = None; continue; }
-                    let pt = to_px(s, p);
-                    if let Some(q) = prev { cv.line(q.0, q.1, pt.0, pt.1, *color, 2.0); }
-                    prev = Some(pt);
+                let f = |x: f64| {
+                    let y = eval_at(expr, env, x, 0.0, 0.0);
+                    if y.is_finite() && (y - bcy).abs() <= half_y * 1.05 {
+                        Some((x, y))
+                    } else { None }
+                };
+                for seg in adaptive_segments(&f, bcx - half_x, bcx + half_x,
+                                             tol, half_y * 0.9) {
+                    for pair in seg.windows(2) {
+                        let a = to_px(pair[0].0, pair[0].1);
+                        let b = to_px(pair[1].0, pair[1].1);
+                        cv.line_aa(a.0, a.1, b.0, b.1, *color, 1.15);
+                    }
                 }
             }
             Drawn::Polar { expr, env, color } => {
-                let mut prev: Option<(f64, f64)> = None;
-                for i in 0..=720 {
-                    let th = 2.0 * std::f64::consts::PI * i as f64 / 720.0;
+                let f = |th: f64| {
                     let r = eval_at(expr, env, th, 0.0, 0.0);
-                    if r.is_nan() { prev = None; continue; }
-                    let pt = to_px(r * th.cos(), r * th.sin());
-                    if let Some(q) = prev { cv.line(q.0, q.1, pt.0, pt.1, *color, 2.0); }
-                    prev = Some(pt);
+                    if r.is_finite() && r.abs() <= range * 1.6 {
+                        Some((r * th.cos(), r * th.sin()))
+                    } else { None }
+                };
+                for seg in adaptive_segments(&f, 0.0, 2.0 * std::f64::consts::PI,
+                                             tol, range * 0.9) {
+                    for pair in seg.windows(2) {
+                        let a = to_px(pair[0].0, pair[0].1);
+                        let b = to_px(pair[1].0, pair[1].1);
+                        cv.line_aa(a.0, a.1, b.0, b.1, *color, 1.15);
+                    }
                 }
             }
             Drawn::Implicit2D { expr, env, color } => {
-                let n = 160usize;
-                let mut grid = vec![0.0f64; (n + 1) * (n + 1)];
-                for j in 0..=n {
-                    for i in 0..=n {
-                        let s = -range + 2.0 * range * i as f64 / n as f64;
-                        let p = range - 2.0 * range * j as f64 / n as f64;
-                        grid[j * (n + 1) + i] = eval_at(expr, env, s, p, 0.0);
-                    }
-                }
-                let pt = |i: usize, j: usize| -> (f64, f64) {
-                    let s = -range + 2.0 * range * i as f64 / n as f64;
-                    let p = range - 2.0 * range * j as f64 / n as f64;
-                    to_px(s, p)
-                };
-                for j in 0..n {
-                    for i in 0..n {
-                        let corners = [
-                            (i, j, grid[j * (n + 1) + i]),
-                            (i + 1, j, grid[j * (n + 1) + i + 1]),
-                            (i + 1, j + 1, grid[(j + 1) * (n + 1) + i + 1]),
-                            (i, j + 1, grid[(j + 1) * (n + 1) + i]),
-                        ];
-                        let mut crossings = Vec::new();
-                        for k in 0..4 {
-                            let (x0, y0, v0) = corners[k];
-                            let (x1, y1, v1) = corners[(k + 1) % 4];
-                            if v0.is_nan() || v1.is_nan() { continue; }
-                            if (v0 < 0.0) != (v1 < 0.0) {
-                                let t = v0 / (v0 - v1);
-                                let a = pt(x0, y0);
-                                let b = pt(x1, y1);
-                                crossings.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
-                            }
-                        }
-                        if crossings.len() >= 2 {
-                            cv.line(crossings[0].0, crossings[0].1,
-                                    crossings[1].0, crossings[1].1, *color, 2.0);
-                        }
-                        if crossings.len() == 4 {
-                            cv.line(crossings[2].0, crossings[2].1,
-                                    crossings[3].0, crossings[3].1, *color, 2.0);
-                        }
-                    }
+                for (a, b) in marching_squares(expr, env, (bcx, bcy),
+                                               half_x.max(half_y), 320) {
+                    let (pa, pb) = (to_px(a.0, a.1), to_px(b.0, b.1));
+                    cv.line_aa(pa.0, pa.1, pb.0, pb.1, *color, 1.15);
                 }
             }
-            // أشكال مكتبة «هندسة» و«إحصاء» و«تحليل» في المستوى
             Drawn::Shape(shape, color) => {
-                let seg = |cv: &mut Canvas, a: [f64; 2], b: [f64; 2]| {
+                let seg = |cv: &mut Canvas, a: [f64; 2], b: [f64; 2], c: Rgb| {
                     let (x0, y0) = to_px(a[0], a[1]);
                     let (x1, y1) = to_px(b[0], b[1]);
-                    cv.line(x0, y0, x1, y1, *color, 2.0);
+                    cv.line_aa(x0, y0, x1, y1, c, 1.15);
                 };
                 match shape {
                     Shape2D::Segment(a, b) => {
-                        seg(cv, *a, *b);
+                        seg(cv, *a, *b, *color);
                         for p in [a, b] {
                             let (x, y) = to_px(p[0], p[1]);
-                            cv.disc(x, y, 4.0, *color);
+                            cv.disc_aa(x, y, 4.0, *color);
                         }
                     }
                     Shape2D::Ray(a, dir) => {
-                        let len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt()
-                            .max(1e-9);
-                        let end = [a[0] + dir[0] / len * range * 1.5,
-                                   a[1] + dir[1] / len * range * 1.5];
-                        seg(cv, *a, end);
+                        let len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt().max(1e-9);
+                        let end = [a[0] + dir[0] / len * range * 1.8,
+                                   a[1] + dir[1] / len * range * 1.8];
+                        seg(cv, *a, end, *color);
                         let (x, y) = to_px(a[0], a[1]);
-                        cv.disc(x, y, 4.0, *color);
+                        cv.disc_aa(x, y, 4.0, *color);
                     }
                     Shape2D::Polygon(pts, filled) => {
                         if *filled && pts.len() >= 3 {
-                            // تعبئة شفافة بفحص نقطة داخل المضلع
-                            let min_x = pts.iter().map(|p| p[0])
-                                .fold(f64::INFINITY, f64::min);
-                            let max_x = pts.iter().map(|p| p[0])
-                                .fold(f64::NEG_INFINITY, f64::max);
-                            let min_y = pts.iter().map(|p| p[1])
-                                .fold(f64::INFINITY, f64::min);
-                            let max_y = pts.iter().map(|p| p[1])
-                                .fold(f64::NEG_INFINITY, f64::max);
+                            let min_x = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+                            let max_x = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+                            let min_y = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+                            let max_y = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
                             let (px0, py1) = to_px(min_x, min_y);
                             let (px1, py0) = to_px(max_x, max_y);
-                            for py in (py0 as i32).max(0)..=(py1 as i32) {
-                                for px in (px0 as i32).max(0)..=(px1 as i32) {
-                                    let s = (px as f64 - cx) / scale;
-                                    let p = (cy - py as f64) / scale;
-                                    let mut inside = false;
-                                    for i in 0..pts.len() {
-                                        let (x0, y0) = (pts[i][0], pts[i][1]);
-                                        let (x1, y1) = (pts[(i + 1) % pts.len()][0],
-                                                        pts[(i + 1) % pts.len()][1]);
-                                        if (y0 > p) != (y1 > p)
-                                            && s < (x1 - x0) * (p - y0) / (y1 - y0) + x0 {
-                                            inside = !inside;
+                            for py in (py0 as i32).max(oy as i32)..=(py1 as i32).min((oy + h - 1) as i32) {
+                                for px in (px0 as i32).max(ox as i32)..=(px1 as i32).min((ox + w - 1) as i32) {
+                                    // عينتان فرعيتان أفقيًا لتنعيم حافة التعبئة
+                                    let mut hits = 0;
+                                    for sub in [0.25, 0.75] {
+                                        let s = bcx + (px as f64 + sub - cx) / scale;
+                                        let p = bcy - (py as f64 + 0.5 - cy) / scale;
+                                        let mut inside = false;
+                                        for i in 0..pts.len() {
+                                            let (x0, y0) = (pts[i][0], pts[i][1]);
+                                            let (x1, y1) = (pts[(i + 1) % pts.len()][0],
+                                                            pts[(i + 1) % pts.len()][1]);
+                                            if (y0 > p) != (y1 > p)
+                                                && s < (x1 - x0) * (p - y0) / (y1 - y0) + x0 {
+                                                inside = !inside;
+                                            }
                                         }
+                                        if inside { hits += 1; }
                                     }
-                                    if inside { cv.blend(px, py, *color, 0.30); }
+                                    if hits > 0 {
+                                        cv.blend(px, py, *color, 0.35 * hits as f64 / 2.0);
+                                    }
                                 }
                             }
                         }
+                        let border = if *filled { darkened(*color, 0.55) } else { *color };
                         for i in 0..pts.len() {
-                            seg(cv, pts[i], pts[(i + 1) % pts.len()]);
+                            seg(cv, pts[i], pts[(i + 1) % pts.len()], border);
                         }
                     }
                     Shape2D::Points(pts) => {
                         for p in pts {
                             let (x, y) = to_px(p[0], p[1]);
-                            cv.disc(x, y, 5.0, *color);
+                            cv.disc_aa(x, y, 5.0, *color);
                         }
                     }
                     Shape2D::Circle(center, r) => {
+                        let n = ((2.0 * std::f64::consts::PI * r * scale / 2.0) as usize)
+                            .clamp(180, 1440);
                         let mut prev: Option<(f64, f64)> = None;
-                        for i in 0..=180 {
-                            let th = 2.0 * std::f64::consts::PI * i as f64 / 180.0;
+                        for i in 0..=n {
+                            let th = 2.0 * std::f64::consts::PI * i as f64 / n as f64;
                             let pt = to_px(center[0] + r * th.cos(),
                                            center[1] + r * th.sin());
                             if let Some(q) = prev {
-                                cv.line(q.0, q.1, pt.0, pt.1, *color, 2.0);
+                                cv.line_aa(q.0, q.1, pt.0, pt.1, *color, 1.15);
                             }
                             prev = Some(pt);
                         }
                     }
                     Shape2D::AreaUnder { expr, env, a, b, riemann } => {
-                        // تظليل بين المنحنى ومحور السينات، أو مستطيلات ريمان
-                        let cols = 400usize;
-                        for i in 0..cols {
-                            let x = a + (b - a) * (i as f64 + 0.5) / cols as f64;
+                        // تعبئة شفافة ٠٫٣٨ عمودًا لكل بكسل، فلا تحجب المنحنى
+                        let (px_a, _) = to_px(*a, 0.0);
+                        let (px_b, _) = to_px(*b, 0.0);
+                        let (lo_px, hi_px) = (px_a.min(px_b), px_a.max(px_b));
+                        for px in (lo_px.floor() as i32).max(ox as i32)
+                            ..=(hi_px.ceil() as i32).min((ox + w - 1) as i32) {
+                            let x = bcx + (px as f64 + 0.5 - cx) / scale;
+                            if x < a.min(*b) || x > a.max(*b) { continue; }
                             let fx = match riemann {
                                 Some(n) => {
-                                    let w = (b - a) / *n as f64;
-                                    let mid = a + ((x - a) / w).floor() * w + w / 2.0;
+                                    let rw = (b - a) / *n as f64;
+                                    let mid = a + ((x - a) / rw).floor()
+                                        .clamp(0.0, (*n - 1) as f64) * rw + rw / 2.0;
                                     eval_at(expr, env, mid, 0.0, 0.0)
                                 }
                                 None => eval_at(expr, env, x, 0.0, 0.0),
                             };
-                            if fx.is_nan() { continue; }
-                            let (px, py_top) = to_px(x, fx.max(0.0));
+                            if !fx.is_finite() { continue; }
+                            let (_, py_top) = to_px(x, fx.max(0.0));
                             let (_, py_bot) = to_px(x, fx.min(0.0));
-                            for py in (py_top as i32)..=(py_bot as i32) {
-                                cv.blend(px as i32, py, *color, 0.40);
+                            for py in (py_top.floor() as i32).max(oy as i32)
+                                ..=(py_bot.ceil() as i32).min((oy + h - 1) as i32) {
+                                // تغطية جزئية عند الحافة العليا/السفلى
+                                let cov = (py_bot.min(py as f64 + 1.0)
+                                    - py_top.max(py as f64)).clamp(0.0, 1.0);
+                                if cov > 0.0 {
+                                    cv.blend(px, py, *color, 0.38 * cov);
+                                }
                             }
                         }
+                        let border = darkened(*color, 0.5);
                         if let Some(n) = riemann {
-                            let w = (b - a) / *n as f64;
+                            let rw = (b - a) / *n as f64;
                             for i in 0..*n {
-                                let x0 = a + w * i as f64;
-                                let fx = eval_at(expr, env, x0 + w / 2.0, 0.0, 0.0);
-                                if fx.is_nan() { continue; }
-                                seg(cv, [x0, 0.0], [x0, fx]);
-                                seg(cv, [x0, fx], [x0 + w, fx]);
-                                seg(cv, [x0 + w, fx], [x0 + w, 0.0]);
+                                let x0 = a + rw * i as f64;
+                                let fx = eval_at(expr, env, x0 + rw / 2.0, 0.0, 0.0);
+                                if !fx.is_finite() { continue; }
+                                seg(cv, [x0, 0.0], [x0, fx], border);
+                                seg(cv, [x0, fx], [x0 + rw, fx], border);
+                                seg(cv, [x0 + rw, fx], [x0 + rw, 0.0], border);
+                            }
+                        } else {
+                            // حد المنحنى نفسه فوق التظليل بلون داكن رفيع
+                            let f = |x: f64| {
+                                let y = eval_at(expr, env, x, 0.0, 0.0);
+                                if y.is_finite() { Some((x, y)) } else { None }
+                            };
+                            for sgm in adaptive_segments(&f, *a, *b, tol, half_y) {
+                                for pair in sgm.windows(2) {
+                                    let pa = to_px(pair[0].0, pair[0].1);
+                                    let pb = to_px(pair[1].0, pair[1].1);
+                                    cv.line_aa(pa.0, pa.1, pb.0, pb.1, border, 1.0);
+                                }
                             }
                         }
                     }
@@ -3005,6 +3510,42 @@ fn render_2d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
             }
             _ => {}
         }
+    }
+    if scene.show_axes {
+        // أرقام تدريج كاملة على المحورين وصفر عند نقطة الأصل
+        let label_c = [45, 52, 70];
+        let (x0, y0) = to_px(0.0, 0.0);
+        let fmt = |v: f64| -> String {
+            if (v - v.round()).abs() < 1e-9 { format!("{}", v.round() as i64) }
+            else { format!("{:.2}", v).trim_end_matches('0').trim_end_matches('.').to_string() }
+        };
+        let mut v = ((bcx - half_x) / major).ceil() * major;
+        while v <= bcx + half_x {
+            if v.abs() > major * 0.01 {
+                let (x, _) = to_px(v, 0.0);
+                let t = fmt(v);
+                let tw = t.len() as i32 * 8;
+                let ly = (y0 as i32 + 8).clamp(oy as i32 + 2, (oy + h) as i32 - 14);
+                cv.digit((x as i32 - tw / 2).clamp(ox as i32 + 2, (ox + w) as i32 - tw - 2),
+                         ly, &t, label_c);
+            }
+            v += major;
+        }
+        let mut v = ((bcy - half_y) / major).ceil() * major;
+        while v <= bcy + half_y {
+            if v.abs() > major * 0.01 {
+                let (_, y) = to_px(0.0, v);
+                let t = fmt(v);
+                let tw = t.len() as i32 * 8;
+                let lx = (x0 as i32 + 8).clamp(ox as i32 + 2, (ox + w) as i32 - tw - 2);
+                cv.digit(lx, (y as i32 - 5).clamp(oy as i32 + 2, (oy + h) as i32 - 14),
+                         &t, label_c);
+            }
+            v += major;
+        }
+        cv.digit((x0 as i32 - 14).clamp(ox as i32 + 2, (ox + w) as i32 - 12),
+                 (y0 as i32 + 8).clamp(oy as i32 + 2, (oy + h) as i32 - 14),
+                 "0", label_c);
     }
 }
 
@@ -3020,6 +3561,229 @@ fn sd_regular_polygon(p: [f64; 2], r: f64, n: usize) -> f64 {
     q[1] -= r * acs[1];
     q[1] += (-q[1]).clamp(0.0, r * acs[1]);
     (q[0] * q[0] + q[1] * q[1]).sqrt() * if q[0] < 0.0 { -1.0 } else { 1.0 }
+}
+
+/// مسافة نقطة إلى مثلث في الفراغ (أقرب نقطة على الوجه/الحافة/الرأس)
+fn point_triangle_dist(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
+    let sub = |u: [f64; 3], v: [f64; 3]| [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
+    let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 { return dot(ap, ap).sqrt(); }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 { return dot(bp, bp).sqrt(); }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        let q = [a[0] + ab[0] * v, a[1] + ab[1] * v, a[2] + ab[2] * v];
+        return dot(sub(p, q), sub(p, q)).sqrt();
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 { return dot(cp, cp).sqrt(); }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        let q = [a[0] + ac[0] * w, a[1] + ac[1] * w, a[2] + ac[2] * w];
+        return dot(sub(p, q), sub(p, q)).sqrt();
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let q = [b[0] + (c[0] - b[0]) * w, b[1] + (c[1] - b[1]) * w,
+                 b[2] + (c[2] - b[2]) * w];
+        return dot(sub(p, q), sub(p, q)).sqrt();
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let (v, w) = (vb * denom, vc * denom);
+    let q = [a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w,
+             a[2] + ab[2] * v + ac[2] * w];
+    dot(sub(p, q), sub(p, q)).sqrt()
+}
+
+/// رؤوس قاعدة مضلع منتظم بنفس اتجاه sdPoly (وجه عمودي على +ص)
+fn regular_vertices(n: usize, r: f64, z: f64) -> Vec<[f64; 3]> {
+    let an = std::f64::consts::PI / n as f64;
+    (0..n).map(|k| {
+        let phi = (2 * k + 1) as f64 * an;
+        [r * phi.sin(), r * phi.cos(), z]
+    }).collect()
+}
+
+/// SDF إقليدي دقيق لهرم منتظم محدب: مسافة لأقرب وجه مثلثي،
+/// والإشارة من مستويات الأوجه (داخل = سالب بقدر أقرب وجه).
+fn sd_pyramid_exact(p: [f64; 3], n: usize, r: f64, h: f64) -> f64 {
+    let base = regular_vertices(n, r, -h / 2.0);
+    let apex = [0.0, 0.0, h / 2.0];
+    let mut dist = f64::INFINITY;
+    for k in 0..n {
+        dist = dist.min(point_triangle_dist(p, base[k], base[(k + 1) % n], apex));
+    }
+    for k in 1..n.saturating_sub(1) {
+        dist = dist.min(point_triangle_dist(p, base[0], base[k], base[k + 1]));
+    }
+    // داخل؟ كل مستويات الأوجه الجانبية والقاعدة
+    let centroid = [0.0, 0.0, -h / 6.0];
+    let mut inside = p[2] >= -h / 2.0;
+    for k in 0..n {
+        let (a, b) = (base[k], base[(k + 1) % n]);
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [apex[0] - a[0], apex[1] - a[1], apex[2] - a[2]];
+        let mut normal = [u[1] * v[2] - u[2] * v[1],
+                          u[2] * v[0] - u[0] * v[2],
+                          u[0] * v[1] - u[1] * v[0]];
+        let face_c = [(a[0] + b[0] + apex[0]) / 3.0,
+                      (a[1] + b[1] + apex[1]) / 3.0,
+                      (a[2] + b[2] + apex[2]) / 3.0];
+        if (face_c[0] - centroid[0]) * normal[0]
+            + (face_c[1] - centroid[1]) * normal[1]
+            + (face_c[2] - centroid[2]) * normal[2] < 0.0 {
+            normal = [-normal[0], -normal[1], -normal[2]];
+        }
+        let plane = ((p[0] - a[0]) * normal[0] + (p[1] - a[1]) * normal[1]
+            + (p[2] - a[2]) * normal[2])
+            / (normal[0].powi(2) + normal[1].powi(2) + normal[2].powi(2)).sqrt();
+        if plane > 0.0 { inside = false; }
+    }
+    if inside { -dist } else { dist }
+}
+
+/// SDF دقيق لسهم: كبسولة للساق + مخروط مقطوع للرأس (اتحاد دقيق الصفر)
+fn sd_arrow_exact(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let ba = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let len = (ba[0].powi(2) + ba[1].powi(2) + ba[2].powi(2)).sqrt().max(1e-9);
+    let u = [ba[0] / len, ba[1] / len, ba[2] / len];
+    // الساق: كبسولة من a إلى ٧٥٪
+    let pa = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let t = (pa[0] * u[0] + pa[1] * u[1] + pa[2] * u[2]).clamp(0.0, len * 0.75);
+    let shaft = ((pa[0] - u[0] * t).powi(2) + (pa[1] - u[1] * t).powi(2)
+        + (pa[2] - u[2] * t).powi(2)).sqrt() - 0.07;
+    // الرأس: مخروط قاعدته نصف قطرها ٠٫٢٦ عند ٧٥٪ وقمته b
+    let base = [a[0] + ba[0] * 0.75, a[1] + ba[1] * 0.75, a[2] + ba[2] * 0.75];
+    let rel = [p[0] - base[0], p[1] - base[1], p[2] - base[2]];
+    let z = rel[0] * u[0] + rel[1] * u[1] + rel[2] * u[2];
+    let radial = ((rel[0] - u[0] * z).powi(2) + (rel[1] - u[1] * z).powi(2)
+        + (rel[2] - u[2] * z).powi(2)).sqrt();
+    let head_len = len * 0.25;
+    // مسافة في مستوى (نصف القطر، المحور) إلى مثلث المقطع
+    let profile = [(0.0, 0.0), (0.26, 0.0), (0.0, head_len)];
+    let seg2 = |p: (f64, f64), a: (f64, f64), b: (f64, f64)| -> f64 {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy)
+            / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+        ((p.0 - a.0 - dx * t).powi(2) + (p.1 - a.1 - dy * t).powi(2)).sqrt()
+    };
+    let q = (radial, z);
+    // المحور نفسه ليس سطحًا في الفراغ، فلا يدخل في المسافة
+    let d_head = seg2(q, profile[0], profile[1])
+        .min(seg2(q, profile[1], profile[2]));
+    let inside_head = z >= 0.0 && z <= head_len
+        && radial <= 0.26 * (1.0 - z / head_len);
+    let head = if inside_head { -d_head } else { d_head };
+    shaft.min(head)
+}
+
+/// صندوق احتواء AABB لمجسّم — لتخطي حساب SDF البعيد عن الشعاع.
+/// static_only=true للشيدر: لا صندوق إن كان معامل حيًّا (زمن/منزلق).
+fn solid_bounds(s: &Solid, static_only: bool) -> Option<([f64; 3], [f64; 3])> {
+    fn val(d: &Dyn, static_only: bool) -> Option<f64> {
+        match d {
+            Dyn::Const(n) => Some(*n),
+            Dyn::Expr(..) if static_only => None,
+            _ => Some(d.val()),
+        }
+    }
+    let cube = |r: [f64; 3]| Some(([-r[0], -r[1], -r[2]], r));
+    match s {
+        Solid::Sphere(r) => { let r = val(r, static_only)?.abs(); cube([r, r, r]) }
+        Solid::Cube(x, y, z) => cube([val(x, static_only)?.abs() / 2.0,
+                                      val(y, static_only)?.abs() / 2.0,
+                                      val(z, static_only)?.abs() / 2.0]),
+        Solid::Cylinder(r, h) | Solid::Cone(r, h) => {
+            let (r, h) = (val(r, static_only)?.abs(), val(h, static_only)?.abs());
+            cube([r, r, h / 2.0])
+        }
+        Solid::Torus(big, small) => {
+            let (b, sm) = (val(big, static_only)?.abs(), val(small, static_only)?.abs());
+            cube([b + sm, b + sm, sm])
+        }
+        Solid::Prism(_, r, h) | Solid::Pyramid(_, r, h) => {
+            let (r, h) = (val(r, static_only)?.abs(), val(h, static_only)?.abs());
+            cube([r, r, h / 2.0])
+        }
+        Solid::Arrow(a, b) => Some((
+            [a[0].min(b[0]) - 0.3, a[1].min(b[1]) - 0.3, a[2].min(b[2]) - 0.3],
+            [a[0].max(b[0]) + 0.3, a[1].max(b[1]) + 0.3, a[2].max(b[2]) + 0.3])),
+        Solid::Translate(c, t) => {
+            let (lo, hi) = solid_bounds(c, static_only)?;
+            let t = [val(&t[0], static_only)?, val(&t[1], static_only)?,
+                     val(&t[2], static_only)?];
+            Some(([lo[0] + t[0], lo[1] + t[1], lo[2] + t[2]],
+                  [hi[0] + t[0], hi[1] + t[1], hi[2] + t[2]]))
+        }
+        Solid::Rotate(c, axis, angle) => {
+            let (lo, hi) = solid_bounds(c, static_only)?;
+            let a = val(angle, static_only)?;
+            let (co, si) = (a.cos(), a.sin());
+            let (mut nlo, mut nhi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+            for mask in 0..8 {
+                let q = [if mask & 1 == 0 { lo[0] } else { hi[0] },
+                         if mask & 2 == 0 { lo[1] } else { hi[1] },
+                         if mask & 4 == 0 { lo[2] } else { hi[2] }];
+                // الدوران الأمامي عكس تحويل SDF العكسي
+                let r = match axis {
+                    0 => [q[0], co * q[1] - si * q[2], si * q[1] + co * q[2]],
+                    1 => [co * q[0] + si * q[2], q[1], -si * q[0] + co * q[2]],
+                    _ => [co * q[0] - si * q[1], si * q[0] + co * q[1], q[2]],
+                };
+                for i in 0..3 { nlo[i] = nlo[i].min(r[i]); nhi[i] = nhi[i].max(r[i]); }
+            }
+            Some((nlo, nhi))
+        }
+        Solid::Scale(c, f) => {
+            let (lo, hi) = solid_bounds(c, static_only)?;
+            let f = val(f, static_only)?;
+            let mut nlo = [0.0; 3];
+            let mut nhi = [0.0; 3];
+            for i in 0..3 {
+                nlo[i] = (lo[i] * f).min(hi[i] * f);
+                nhi[i] = (lo[i] * f).max(hi[i] * f);
+            }
+            Some((nlo, nhi))
+        }
+        Solid::Colored(c, _) | Solid::Transparent(c, _) => solid_bounds(c, static_only),
+        Solid::Reflect(c, axis) => {
+            let (mut lo, mut hi) = solid_bounds(c, static_only)?;
+            std::mem::swap(&mut lo[*axis], &mut hi[*axis]);
+            lo[*axis] = -lo[*axis]; hi[*axis] = -hi[*axis];
+            Some((lo, hi))
+        }
+        Solid::Section(c, axis, at) => {
+            let (lo, mut hi) = solid_bounds(c, static_only)?;
+            hi[*axis] = hi[*axis].min(val(at, static_only)?);
+            Some((lo, hi))
+        }
+        Solid::Boolean(op, a, b) => {
+            let (alo, ahi) = solid_bounds(a, static_only)?;
+            let (blo, bhi) = solid_bounds(b, static_only)?;
+            match op.as_str() {
+                "اتحاد" => Some(([alo[0].min(blo[0]), alo[1].min(blo[1]), alo[2].min(blo[2])],
+                                 [ahi[0].max(bhi[0]), ahi[1].max(bhi[1]), ahi[2].max(bhi[2])])),
+                "تقاطع" => Some(([alo[0].max(blo[0]), alo[1].max(blo[1]), alo[2].max(blo[2])],
+                                  [ahi[0].min(bhi[0]), ahi[1].min(bhi[1]), ahi[2].min(bhi[2])])),
+                _ => Some((alo, ahi)), // طرح: داخل a حتمًا
+            }
+        }
+    }
+}
+fn aabb_dist(p: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> f64 {
+    let d = [(lo[0] - p[0]).max(p[0] - hi[0]),
+             (lo[1] - p[1]).max(p[1] - hi[1]),
+             (lo[2] - p[2]).max(p[2] - hi[2])];
+    let outside = (d[0].max(0.0).powi(2) + d[1].max(0.0).powi(2)
+        + d[2].max(0.0).powi(2)).sqrt();
+    outside + d[0].max(d[1]).max(d[2]).min(0.0)
 }
 
 fn sdf_solid(solid: &Solid, p: [f64; 3], base_color: Rgb) -> (f64, Rgb) {
@@ -3065,25 +3829,9 @@ fn sdf_solid(solid: &Solid, p: [f64; 3], base_color: Rgb) -> (f64, Rgb) {
                 + d2.max(dz).min(0.0), base_color)
         }
         Solid::Pyramid(n, r, h) => {
-            let (r, h) = (r.val(), h.val());
-            let t = ((p[2] + h / 2.0) / h).clamp(0.0, 1.0);
-            let radius_at = (r * (1.0 - t)).max(0.001);
-            let apothem = r * (std::f64::consts::PI / *n as f64).cos();
-            let side = sd_regular_polygon([p[0], p[1]], radius_at, *n)
-                * (h / (h * h + apothem * apothem).sqrt());
-            (side.max(p[2] - h / 2.0).max(-h / 2.0 - p[2]), base_color)
+            (sd_pyramid_exact(p, *n, r.val(), h.val()), base_color)
         }
-        Solid::Arrow(a, b) => {
-            let ba = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let pa = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-            let t = ((pa[0]*ba[0] + pa[1]*ba[1] + pa[2]*ba[2])
-                / (ba[0]*ba[0] + ba[1]*ba[1] + ba[2]*ba[2]).max(1e-9))
-                .clamp(0.0, 1.0);
-            let radius = if t < 0.75 { 0.07 }
-                else { 0.26 * (1.0 - (t - 0.75) / 0.25) };
-            let d = [pa[0] - ba[0] * t, pa[1] - ba[1] * t, pa[2] - ba[2] * t];
-            ((d[0]*d[0] + d[1]*d[1] + d[2]*d[2]).sqrt() - radius, base_color)
-        }
+        Solid::Arrow(a, b) => (sd_arrow_exact(p, *a, *b), base_color),
         Solid::Transparent(child, alpha) => {
             let (d, c) = sdf_solid(child, p, base_color);
             let a = alpha.val().clamp(0.0, 1.0);
@@ -3192,6 +3940,13 @@ fn scene_sdf(scene: &Scene, p: [f64; 3], include_2d: bool) -> (f64, Rgb) {
     let mut best = (f64::INFINITY, [200, 200, 200]);
     for drawn in &scene.drawn {
         if !include_2d && !drawn_is_3d(drawn) { continue; }
+        // تخطي AABB: إن كان صندوق المجسّم أبعد من أفضل مسافة حالية
+        // فلن يغيّر النتيجة — توفير كبير في المشاهد متعددة المجسمات
+        if let Drawn::Solid(solid, _) = drawn {
+            if let Some((lo, hi)) = solid_bounds(solid, false) {
+                if aabb_dist(p, lo, hi) >= best.0 { continue; }
+            }
+        }
         let (d, c) = match drawn {
             Drawn::Solid(solid, color) => sdf_solid(solid, p, *color),
             Drawn::Surface { expr, env, color, gradient } => {
@@ -3351,7 +4106,61 @@ fn render_3d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
     let up = cross(right, fwd);
     let light = normalize3([0.6, -0.4, 0.9]);
     let aspect = w as f64 / h as f64;
-    for py in 0..h {
+    // تظليل نقطة سطح: إضاءة + ظل ناعم + انسداد محيطي (AO)
+    let shade = |p: [f64; 3], base: Rgb| -> [f64; 3] {
+        let e = 0.002;
+        let grad = [
+            scene_sdf(scene, [p[0]+e, p[1], p[2]], include_2d).0
+                - scene_sdf(scene, [p[0]-e, p[1], p[2]], include_2d).0,
+            scene_sdf(scene, [p[0], p[1]+e, p[2]], include_2d).0
+                - scene_sdf(scene, [p[0], p[1]-e, p[2]], include_2d).0,
+            scene_sdf(scene, [p[0], p[1], p[2]+e], include_2d).0
+                - scene_sdf(scene, [p[0], p[1], p[2]-e], include_2d).0,
+        ];
+        let n = normalize3(grad);
+        let diffuse = (n[0]*light[0] + n[1]*light[1] + n[2]*light[2]).max(0.0);
+        // ظل ناعم: مسيرة نحو الضوء، القرب من عائق يخفت الضوء تدريجيًا
+        let mut shadow = 1.0f64;
+        if diffuse > 0.0 {
+            let origin = [p[0] + n[0] * 0.03, p[1] + n[1] * 0.03, p[2] + n[2] * 0.03];
+            let mut t = 0.05f64;
+            for _ in 0..20 {
+                let q = [origin[0] + light[0] * t, origin[1] + light[1] * t,
+                         origin[2] + light[2] * t];
+                let d = scene_sdf(scene, q, include_2d).0;
+                if d < 0.002 { shadow = 0.0; break; }
+                shadow = shadow.min(10.0 * d / t);
+                t += (d * 0.85).clamp(0.02, 0.6);
+                if t > 14.0 { break; }
+            }
+            shadow = shadow.clamp(0.0, 1.0);
+        }
+        // انسداد محيطي: عينات على اتجاه الناظم
+        let mut occ = 0.0f64;
+        let mut weight = 1.0f64;
+        for i in 1..=4 {
+            let hh = 0.04 + 0.11 * i as f64;
+            let q = [p[0] + n[0] * hh, p[1] + n[1] * hh, p[2] + n[2] * hh];
+            let d = scene_sdf(scene, q, include_2d).0;
+            occ += (hh - d).max(0.0) * weight;
+            weight *= 0.72;
+        }
+        let ao = (1.0 - 1.6 * occ).clamp(0.25, 1.0);
+        let view = normalize3([eye[0]-p[0], eye[1]-p[1], eye[2]-p[2]]);
+        let half = normalize3([light[0]+view[0], light[1]+view[1], light[2]+view[2]]);
+        let spec = (n[0]*half[0] + n[1]*half[1] + n[2]*half[2])
+            .max(0.0).powf(48.0) * 0.55 * shadow;
+        let fres = (1.0 - (n[0]*view[0] + n[1]*view[1] + n[2]*view[2]).max(0.0))
+            .powi(3) * 0.18;
+        let shade_k = (0.24 + 0.88 * diffuse * shadow) * ao;
+        [base[0] as f64 * shade_k + 255.0 * (spec + fres),
+         base[1] as f64 * shade_k + 255.0 * (spec + fres),
+         base[2] as f64 * shade_k + 255.0 * (spec + fres)]
+    };
+    // رسم متوازٍ على شرائط صفوف (std فقط) — PNG الاحتياطي لا يجمّد الجهاز
+    let render_band = |py0: usize, py1: usize| -> Vec<Rgb> {
+        let mut out = Vec::with_capacity((py1 - py0) * w);
+        for py in py0..py1 {
         for px in 0..w {
             let u = (2.0 * (px as f64 + 0.5) / w as f64 - 1.0) * aspect * 0.62;
             let v = (1.0 - 2.0 * (py as f64 + 0.5) / h as f64) * 0.62;
@@ -3360,56 +4169,93 @@ fn render_3d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
                 fwd[1] + right[1] * u + up[1] * v,
                 fwd[2] + right[2] * u + up[2] * v,
             ]);
-            // خلفية متدرجة
             let t_bg = py as f64 / h as f64;
-            let mut col: Rgb = [
-                (18.0 + 26.0 * t_bg) as u8,
-                (24.0 + 30.0 * t_bg) as u8,
-                (44.0 + 40.0 * t_bg) as u8,
+            let mut col = [
+                18.0 + 26.0 * t_bg,
+                24.0 + 30.0 * t_bg,
+                44.0 + 40.0 * t_bg,
             ];
-            // قصّ بكرة محيطة لتسريع الأشعة التي لا تصيب شيئًا
             let oc = eye;
             let b = oc[0]*dir[0] + oc[1]*dir[1] + oc[2]*dir[2];
             let c0 = oc[0]*oc[0] + oc[1]*oc[1] + oc[2]*oc[2] - 8.5 * 8.5;
             let disc = b * b - c0;
             if disc >= 0.0 {
                 let mut t = (-b - disc.sqrt()).max(0.0);
+                let mut prev_t = t;
                 let mut hit: Option<([f64; 3], Rgb)> = None;
-                for _ in 0..110 {
+                let (mut min_d, mut min_t, mut min_c) = (f64::INFINITY, t, [200, 200, 200]);
+                for _ in 0..160 {
                     let p = [eye[0] + dir[0]*t, eye[1] + dir[1]*t, eye[2] + dir[2]*t];
                     let (d, c) = scene_sdf(scene, p, include_2d);
-                    if d < 0.003 {
-                        hit = Some((p, c));
+                    if d < min_d { min_d = d; min_t = t; min_c = c; }
+                    let eps = 0.0015 + 0.0004 * t;
+                    if d < eps {
+                        // بحث ثنائي بين آخر نقطة خارجة ونقطة الاصطدام:
+                        // حد حاد مستقر حتى للجدران الرقيقة والأسطح المنحدرة
+                        let (mut lo, mut hi) = (prev_t, t);
+                        let mut hit_c = c;
+                        for _ in 0..6 {
+                            let mid = (lo + hi) / 2.0;
+                            let q = [eye[0] + dir[0]*mid, eye[1] + dir[1]*mid,
+                                     eye[2] + dir[2]*mid];
+                            let (md, mc) = scene_sdf(scene, q, include_2d);
+                            if md < eps { hi = mid; hit_c = mc; } else { lo = mid; }
+                        }
+                        t = hi;
+                        hit = Some(([eye[0] + dir[0]*t, eye[1] + dir[1]*t,
+                                     eye[2] + dir[2]*t], hit_c));
                         break;
                     }
-                    t += (d * 0.8).max(0.004);
+                    prev_t = t;
+                    t += (d * 0.85).max(0.003);
                     if t > 40.0 { break; }
                 }
-                if let Some((p, base)) = hit {
-                    let e = 0.01;
-                    let grad = [
-                        scene_sdf(scene, [p[0]+e, p[1], p[2]], include_2d).0
-                            - scene_sdf(scene, [p[0]-e, p[1], p[2]], include_2d).0,
-                        scene_sdf(scene, [p[0], p[1]+e, p[2]], include_2d).0
-                            - scene_sdf(scene, [p[0], p[1]-e, p[2]], include_2d).0,
-                        scene_sdf(scene, [p[0], p[1], p[2]+e], include_2d).0
-                            - scene_sdf(scene, [p[0], p[1], p[2]-e], include_2d).0,
-                    ];
-                    let n = normalize3(grad);
-                    let diffuse = (n[0]*light[0] + n[1]*light[1] + n[2]*light[2]).max(0.0);
-                    let view = normalize3([eye[0]-p[0], eye[1]-p[1], eye[2]-p[2]]);
-                    let half = normalize3([light[0]+view[0], light[1]+view[1], light[2]+view[2]]);
-                    let spec = (n[0]*half[0] + n[1]*half[1] + n[2]*half[2])
-                        .max(0.0).powf(48.0) * 0.55;
-                    let shade = 0.28 + 0.85 * diffuse;
-                    col = [
-                        (base[0] as f64 * shade + 255.0 * spec).min(255.0) as u8,
-                        (base[1] as f64 * shade + 255.0 * spec).min(255.0) as u8,
-                        (base[2] as f64 * shade + 255.0 * spec).min(255.0) as u8,
-                    ];
+                match hit {
+                    Some((p, base)) => { col = shade(p, base); }
+                    None => {
+                        // تنعيم حافة الصورة الظلية: شعاع مرّ بجوار السطح
+                        // بأقل من بكسل يمزج لونه مع الخلفية بتغطية جزئية
+                        let px_world = min_t * 1.24 / h as f64;
+                        if min_d < px_world * 1.4 {
+                            let p = [eye[0] + dir[0]*min_t, eye[1] + dir[1]*min_t,
+                                     eye[2] + dir[2]*min_t];
+                            let cov = (1.0 - (min_d - px_world * 0.4)
+                                / (px_world * 1.0)).clamp(0.0, 1.0);
+                            let cov = cov * cov * (3.0 - 2.0 * cov);
+                            let sc = shade(p, min_c);
+                            for k in 0..3 {
+                                col[k] = col[k] * (1.0 - cov) + sc[k] * cov;
+                            }
+                        }
+                    }
                 }
             }
-            cv.px[(oy + py) * cv.w + (ox + px)] = col;
+            out.push(col.map(|v| v.clamp(0.0, 255.0) as u8));
+        }
+        }
+        out
+    };
+    let bands = if cfg!(target_arch = "wasm32") { 1 } else {
+        std::thread::available_parallelism()
+            .map(|n| n.get()).unwrap_or(1).clamp(1, 8)
+    };
+    let rows_per = h.div_ceil(bands).max(1);
+    let results: Vec<(usize, Vec<Rgb>)> = if bands == 1 {
+        vec![(0, render_band(0, h))]
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..bands).map(|band| {
+                let py0 = band * rows_per;
+                let py1 = ((band + 1) * rows_per).min(h);
+                scope.spawn(move || (py0, render_band(py0, py1)))
+            }).collect();
+            handles.into_iter().map(|hd| hd.join().unwrap()).collect()
+        })
+    };
+    for (py0, band) in results {
+        for (i, px) in band.into_iter().enumerate() {
+            let (py, px_x) = (py0 + i / w, i % w);
+            cv.px[(oy + py) * cv.w + (ox + px_x)] = px;
         }
     }
 }
@@ -3437,6 +4283,7 @@ fn render_scene(scene: &Scene) -> Canvas {
 // المولّد واحد للغتين حتى لا يتباعد المشهد بين المحركين.
 
 #[derive(Clone, Copy, PartialEq)]
+#[derive(Debug)]
 enum ShaderLang { Glsl, Wgsl }
 
 impl ShaderLang {
@@ -3631,33 +4478,18 @@ impl ShaderGen {
                 ret = v4(&format!(
                     "length({mx}) + min(max(d2, dz), 0.0), {col}",
                     mx = v2("max(d2, 0.0), max(dz, 0.0)")))),
-            Solid::Pyramid(n, r, h) => {
-                let (rs, hs) = (r.shader(lang, sliders)?, h.shader(lang, sliders)?);
-                let apothem = format!("({rs} * {})",
-                    glsl_num((std::f64::consts::PI / *n as f64).cos()));
-                format!(
-                "{df} t = clamp((p.z + {hs}/2.0) / {hs}, 0.0, 1.0); \
-                 {df} side = sdPoly(p.xy, max({rs} * (1.0 - t), 0.001), {nf}) \
-                     * ({hs} / sqrt({hs}*{hs} + {apothem}*{apothem})); \
-                 {df} d = max(side, max(p.z - {hs}/2.0, -{hs}/2.0 - p.z)); \
-                 return {ret};",
-                nf = glsl_num(*n as f64),
-                ret = v4(&format!("d, {}", col)))
-            }
+            Solid::Pyramid(n, r, h) => format!(
+                "return {};",
+                v4(&format!("sdPyramid(p, {}, {}, {}), {}",
+                    r.shader(lang, sliders)?, h.shader(lang, sliders)?,
+                    glsl_num(*n as f64), col))),
             Solid::Arrow(a, b) => {
                 let (va, vb) = (v3(&format!("{},{},{}",
                         glsl_num(a[0]), glsl_num(a[1]), glsl_num(a[2]))),
                     v3(&format!("{},{},{}",
                         glsl_num(b[0]), glsl_num(b[1]), glsl_num(b[2]))));
-                let (d3m, dfm) = (lang.decl("vec3", false), lang.decl("float", false));
-                format!(
-                "{d3m} ba = {vb} - {va}; {d3m} pa = p - {va}; \
-                 {dfm} t = clamp(dot(pa, ba) / max(dot(ba, ba), 0.000000001), 0.0, 1.0); \
-                 {dfm} rad = {pick}; \
-                 return {ret};",
-                pick = lang.pick("t < 0.75", "0.07",
-                    "0.26 * (1.0 - (t - 0.75) / 0.25)"),
-                ret = v4(&format!("length(pa - ba * t) - rad, {}", col)))
+                format!("return {};",
+                    v4(&format!("sdArrow(p, {}, {}), {}", va, vb, col)))
             }
             Solid::Transparent(child, alpha) => {
                 let c = self.solid(child, base, sliders)?;
@@ -3753,7 +4585,18 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view: ViewKind)
         match drawn {
             Drawn::Solid(solid, color) => {
                 let f = gen.solid(solid, *color, &scene.sliders)?;
-                sdf_terms.push(format!("best = nearer(best, {}(P));", f));
+                // تخطي AABB في الشيدر: صندوق أبعد من أفضل مسافة لا يُحسب
+                match solid_bounds(solid, true) {
+                    Some((lo, hi)) => {
+                        let v3 = |v: [f64; 3]| lang.vec(3, &format!("{},{},{}",
+                            glsl_num(v[0]), glsl_num(v[1]), glsl_num(v[2])));
+                        sdf_terms.push(format!(
+                            "if (aabbDist(P, {}, {}) < best.x) {{ \
+                             best = nearer(best, {}(P)); }}",
+                            v3(lo), v3(hi), f));
+                    }
+                    None => sdf_terms.push(format!("best = nearer(best, {}(P));", f)),
+                }
             }
             Drawn::Surface { expr, env, color, gradient } => {
                 let e = expr_shader(expr, env, lang, &scene.sliders)?;
@@ -3922,8 +4765,8 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view: ViewKind)
                             curve_lines.push(format!(
                                 "{{ float f = {name}(q); \
                                  float a = 1.0 - smoothstep(-fwidth(f), fwidth(f), f); \
-                                 col = mix(col, {c}, a * 0.45); \
-                                 col = blendCurve(col, f, {c}); }}"));
+                                 col = mix(col, {c}, a * 0.38); \
+                                 col = blendCurve(col, f, {c} * 0.55); }}"));
                         } else {
                             curve_lines.push(format!(
                                 "{{ float f = {name}(q); col = blendCurve(col, f, {c}); }}"));
@@ -3952,8 +4795,8 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view: ViewKind)
                                                     {name}(q + vec2<f32>(0.0, dq)) - f); \
                                  let fw = length(g); \
                                  let a = 1.0 - smoothstep(-fw, fw, f); \
-                                 col = mix(col, {c}, a * 0.45); \
-                                 col = blendCurve(col, f, fw, {c}); }}"));
+                                 col = mix(col, {c}, a * 0.38); \
+                                 col = blendCurve(col, f, fw, {c} * 0.55); }}"));
                         } else {
                             curve_lines.push(format!(
                                 "{{ let f = {name}(q); \
@@ -4024,6 +4867,7 @@ uniform float uAxes;
 uniform vec2 uPan;
 uniform float uScale;
 uniform float uLight;
+uniform float uQuality;
 uniform float uSliders[8];
 
 float tpow(float a, float b) {{
@@ -4087,6 +4931,88 @@ float sdCone(vec3 p, float r, float h) {{
     float s = (cb.x < 0.0 && ca.y < 0.0) ? -1.0 : 1.0;
     return s * sqrt(min(dot(ca, ca), dot(cb, cb)));
 }}
+float aabbDist(vec3 p, vec3 lo, vec3 hi) {{
+    vec3 d = max(lo - p, p - hi);
+    return length(max(d, vec3(0.0))) + min(max(d.x, max(d.y, d.z)), 0.0);
+}}
+float sdTriangle(vec3 p, vec3 a, vec3 b, vec3 c) {{
+    vec3 ab = b - a; vec3 ac = c - a; vec3 ap = p - a;
+    float d1 = dot(ab, ap); float d2 = dot(ac, ap);
+    if (d1 <= 0.0 && d2 <= 0.0) return length(ap);
+    vec3 bp = p - b;
+    float d3 = dot(ab, bp); float d4 = dot(ac, bp);
+    if (d3 >= 0.0 && d4 <= d3) return length(bp);
+    float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {{
+        return length(ap - ab * (d1 / (d1 - d3)));
+    }}
+    vec3 cp = p - c;
+    float d5 = dot(ab, cp); float d6 = dot(ac, cp);
+    if (d6 >= 0.0 && d5 <= d6) return length(cp);
+    float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {{
+        return length(ap - ac * (d2 / (d2 - d6)));
+    }}
+    float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {{
+        float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return length(p - (b + (c - b) * w));
+    }}
+    float denom = 1.0 / (va + vb + vc);
+    return length(ap - ab * (vb * denom) - ac * (vc * denom));
+}}
+vec3 pyrVertex(float k, float n, float r, float h) {{
+    float phi = (2.0 * k + 1.0) * 3.14159265359 / n;
+    return vec3(r * sin(phi), r * cos(phi), -h / 2.0);
+}}
+float sdPyramid(vec3 p, float r, float h, float n) {{
+    vec3 apex = vec3(0.0, 0.0, h / 2.0);
+    float dist = 1e9;
+    bool inside = p.z >= -h / 2.0;
+    vec3 centroid = vec3(0.0, 0.0, -h / 6.0);
+    for (int k = 0; k < 64; k++) {{
+        if (float(k) >= n) break;
+        vec3 a = pyrVertex(float(k), n, r, h);
+        vec3 b = pyrVertex(mod(float(k) + 1.0, n), n, r, h);
+        dist = min(dist, sdTriangle(p, a, b, apex));
+        vec3 normal = cross(b - a, apex - a);
+        vec3 faceC = (a + b + apex) / 3.0;
+        if (dot(faceC - centroid, normal) < 0.0) normal = -normal;
+        if (dot(p - a, normal) / max(length(normal), 1e-9) > 0.0) inside = false;
+        if (k >= 1 && float(k) < n - 1.0) {{
+            dist = min(dist, sdTriangle(p, pyrVertex(0.0, n, r, h), a, b));
+        }}
+    }}
+    return inside ? -dist : dist;
+}}
+float sdArrow(vec3 p, vec3 a, vec3 b) {{
+    vec3 ba = b - a;
+    float len = max(length(ba), 1e-9);
+    vec3 u = ba / len;
+    vec3 pa = p - a;
+    float t = clamp(dot(pa, u), 0.0, len * 0.75);
+    float shaft = length(pa - u * t) - 0.07;
+    vec3 base = a + ba * 0.75;
+    vec3 rel = p - base;
+    float z = dot(rel, u);
+    float radial = length(rel - u * z);
+    float headLen = len * 0.25;
+    vec2 q = vec2(radial, z);
+    float dHead = min(segDist(q, vec2(0.0, 0.0), vec2(0.26, 0.0)),
+                      segDist(q, vec2(0.26, 0.0), vec2(0.0, headLen)));
+    bool insideHead = z >= 0.0 && z <= headLen
+        && radial <= 0.26 * (1.0 - z / headLen);
+    return min(shaft, insideHead ? -dHead : dHead);
+}}
+float niceStep(float raw) {{
+    float base = pow(10.0, floor(log(raw) / log(10.0)));
+    float m = raw / base;
+    return base * (m <= 1.0 ? 1.0 : m <= 2.0 ? 2.0 : m <= 5.0 ? 5.0 : 10.0);
+}}
+float gridLine(vec2 q, float step, float dq) {{
+    vec2 g = abs(fract(q / step - 0.5) - 0.5) / (dq / step);
+    return 1.0 - min(min(g.x, g.y), 1.0);
+}}
 {funcs}
 {curve_funcs}
 vec4 sceneSDF(vec3 P) {{
@@ -4103,26 +5029,75 @@ vec3 sceneNormal(vec3 p) {{
                      k.yxy * sceneSDF(p + k.yxy * e).x +
                      k.xxx * sceneSDF(p + k.xxx * e).x);
 }}
+
+float softShadow(vec3 p, vec3 n, vec3 light) {{
+    if (uQuality < 0.5) return 1.0;
+    vec3 origin = p + n * 0.03;
+    float res = 1.0;
+    float t = 0.05;
+    int steps = uQuality < 1.5 ? 16 : 28;
+    for (int i = 0; i < 28; i++) {{
+        if (i >= steps) break;
+        float d = sceneSDF(origin + light * t).x;
+        if (d < 0.002) return 0.0;
+        res = min(res, 10.0 * d / t);
+        t += clamp(d * 0.85, 0.02, 0.6);
+        if (t > 14.0) break;
+    }}
+    return clamp(res, 0.0, 1.0);
+}}
+float ambientOcclusion(vec3 p, vec3 n) {{
+    if (uQuality < 0.5) return 1.0;
+    float occ = 0.0;
+    float weight = 1.0;
+    for (int i = 1; i <= 5; i++) {{
+        float hh = 0.04 + 0.09 * float(i);
+        float d = sceneSDF(p + n * hh).x;
+        occ += max(hh - d, 0.0) * weight;
+        weight *= 0.72;
+    }}
+    return clamp(1.0 - 1.6 * occ, 0.25, 1.0);
+}}
+vec3 shade3D(vec3 p, vec3 base, vec3 eye) {{
+    vec3 n = sceneNormal(p);
+    vec3 light = normalize(vec3(0.6, -0.4, 0.9));
+    float diffuse = max(dot(n, light), 0.0);
+    float shadow = diffuse > 0.0 ? softShadow(p, n, light) : 1.0;
+    float ao = ambientOcclusion(p, n);
+    vec3 viewDir = normalize(eye - p);
+    vec3 halfv = normalize(light + viewDir);
+    float spec = pow(max(dot(n, halfv), 0.0), 48.0) * 0.55 * shadow;
+    float fres = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.18;
+    float shade = (0.24 + 0.88 * diffuse * shadow) * ao;
+    return base * shade + vec3(spec + fres);
+}}
 vec3 blendCurve(vec3 col, float f, vec3 c) {{
     float px = abs(f) / max(fwidth(f), 1e-9);
-    float a = 1.0 - smoothstep(1.1, 2.2, px);
+    float a = 1.0 - smoothstep(0.9, 1.8, px);
     return mix(col, c, a);
 }}
 vec3 render2D(vec2 frag, vec2 panelSize) {{
-    // منظور مسطّح: تحريك uPan وتقريب uScale (وحدات رياضية عبر اللوحة)، بلا دوران
     vec2 q = (frag - panelSize * 0.5) / min(panelSize.x, panelSize.y) * uScale + uPan;
+    float dq = uScale / min(panelSize.x, panelSize.y);
     vec3 col = mix(vec3(0.063, 0.078, 0.137), vec3(0.980, 0.980, 0.969), uLight);
     if (uAxes > 0.5) {{
-        vec2 g = abs(fract(q) - 0.5) / fwidth(q);
-        float grid = 1.0 - min(min(g.x, g.y), 1.0);
+        float major = niceStep(dq * 50.0);
+        float minor = major / 5.0;
         vec3 gridCol = mix(vec3(0.16, 0.20, 0.34), vec3(0.882, 0.894, 0.910), uLight);
-        col = mix(col, gridCol, grid * 0.9);
-        vec2 g5 = abs(fract(q / 5.0) - 0.5) / (fwidth(q) / 5.0);
-        float grid5 = 1.0 - min(min(g5.x, g5.y), 1.0);
-        col = mix(col, gridCol * 0.75, grid5 * 0.7);
-        vec2 ax = abs(q) / fwidth(q);
+        col = mix(col, gridCol, gridLine(q, minor, dq) * 0.35);
+        col = mix(col, gridCol * 0.82, gridLine(q, major, dq) * 0.85);
+        vec2 ax = abs(q) / dq;
         float axis = 1.0 - min(min(ax.x, ax.y), 1.0);
         col = mix(col, mix(vec3(0.75), vec3(0.30), uLight), axis);
+        // شرطات تدريج على المحورين عند كل خطوة رئيسية
+        float axisX = panelSize.x * 0.5 - uPan.x / dq;
+        float axisY = panelSize.y * 0.5 - uPan.y / dq;
+        float tickX = abs(fract(q.x / major + 0.5) - 0.5) * major / dq;
+        float tickY = abs(fract(q.y / major + 0.5) - 0.5) * major / dq;
+        float ticks = max(
+            (1.0 - smoothstep(0.8, 1.8, tickX)) * (1.0 - smoothstep(5.0, 7.0, abs(frag.y - axisY))),
+            (1.0 - smoothstep(0.8, 1.8, tickY)) * (1.0 - smoothstep(5.0, 7.0, abs(frag.x - axisX))));
+        col = mix(col, mix(vec3(0.75), vec3(0.30), uLight), ticks);
     }}
     {curve_lines}
     return col;
@@ -4143,25 +5118,50 @@ vec3 render3D(vec2 frag, vec2 panelSize) {{
     float c0 = dot(eye, eye) - 72.25;
     float disc = b * b - c0;
     if (disc >= 0.0) {{
+        // جودة تدريجية: ٠ سريعة أثناء التفاعل، ١ متوازنة، ٢ فائقة عند السكون
+        int maxSteps = uQuality < 0.5 ? 48 : uQuality < 1.5 ? 96 : 160;
+        int bisectSteps = uQuality < 0.5 ? 0 : uQuality < 1.5 ? 3 : 6;
         float t = max(-b - sqrt(disc), 0.0);
+        float prevT = t;
         vec4 hit = vec4(1e9, vec3(0.8));
         vec3 p = eye;
+        bool found = false;
+        float minD = 1e9;
+        float minT = t;
+        vec4 minHit = hit;
         for (int i = 0; i < 160; i++) {{
+            if (i >= maxSteps) break;
             p = eye + dir * t;
             hit = sceneSDF(p);
-            if (hit.x < 0.0025 || t > 45.0) break;
-            t += max(hit.x * 0.85, 0.004);
+            if (hit.x < minD) {{ minD = hit.x; minT = t; minHit = hit; }}
+            float eps = 0.0015 + 0.0004 * t;
+            if (hit.x < eps) {{
+                float lo = prevT;
+                float hi = t;
+                for (int j = 0; j < 6; j++) {{
+                    if (j >= bisectSteps) break;
+                    float mid = (lo + hi) * 0.5;
+                    vec4 mh = sceneSDF(eye + dir * mid);
+                    if (mh.x < eps) {{ hi = mid; hit = mh; }} else {{ lo = mid; }}
+                }}
+                t = hi;
+                p = eye + dir * t;
+                found = true;
+                break;
+            }}
+            prevT = t;
+            t += max(hit.x * 0.85, 0.003);
+            if (t > 45.0) break;
         }}
-        if (hit.x < 0.01 && t <= 45.0) {{
-            vec3 n = sceneNormal(p);
-            vec3 light = normalize(vec3(0.6, -0.4, 0.9));
-            vec3 view = normalize(eye - p);
-            float diffuse = max(dot(n, light), 0.0);
-            vec3 halfv = normalize(light + view);
-            float spec = pow(max(dot(n, halfv), 0.0), 48.0) * 0.55;
-            float fres = pow(1.0 - max(dot(n, view), 0.0), 3.0) * 0.18;
-            float shade = 0.28 + 0.85 * diffuse;
-            col = hit.yzw * shade + vec3(spec + fres);
+        if (found) {{
+            col = shade3D(p, hit.yzw, eye);
+        }} else {{
+            float pxWorld = minT * 1.24 / panelSize.y;
+            if (minD < pxWorld * 1.4) {{
+                float cov = clamp(1.0 - (minD - pxWorld * 0.4) / pxWorld, 0.0, 1.0);
+                cov = cov * cov * (3.0 - 2.0 * cov);
+                col = mix(col, shade3D(eye + dir * minT, minHit.yzw, eye), cov);
+            }}
         }}
     }}
     return col;
@@ -4186,7 +5186,7 @@ void main() {{
 struct Uniforms {{
     res: vec2<f32>, time: f32, yaw: f32, pitch: f32, dist: f32, view: f32, axes: f32,
     sliders: array<vec4<f32>, 2>,
-    pan: vec2<f32>, scale: f32, light: f32,
+    pan: vec2<f32>, scale: f32, light: f32, quality: f32,
 }}
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
@@ -4262,6 +5262,91 @@ fn sdCone(p: vec3<f32>, r: f32, h: f32) -> f32 {{
     let s = select(1.0, -1.0, cb.x < 0.0 && ca.y < 0.0);
     return s * sqrt(min(dot(ca, ca), dot(cb, cb)));
 }}
+fn aabbDist(p: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> f32 {{
+    let d = max(lo - p, p - hi);
+    return length(max(d, vec3<f32>(0.0))) + min(max(d.x, max(d.y, d.z)), 0.0);
+}}
+fn sdTriangle(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> f32 {{
+    let ab = b - a; let ac = c - a; let ap = p - a;
+    let d1 = dot(ab, ap); let d2 = dot(ac, ap);
+    if (d1 <= 0.0 && d2 <= 0.0) {{ return length(ap); }}
+    let bp = p - b;
+    let d3 = dot(ab, bp); let d4 = dot(ac, bp);
+    if (d3 >= 0.0 && d4 <= d3) {{ return length(bp); }}
+    let vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {{
+        return length(ap - ab * (d1 / (d1 - d3)));
+    }}
+    let cp = p - c;
+    let d5 = dot(ab, cp); let d6 = dot(ac, cp);
+    if (d6 >= 0.0 && d5 <= d6) {{ return length(cp); }}
+    let vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {{
+        return length(ap - ac * (d2 / (d2 - d6)));
+    }}
+    let va = d3 * d6 - d5 * d4;
+    if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {{
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return length(p - (b + (c - b) * w));
+    }}
+    let denom = 1.0 / (va + vb + vc);
+    return length(ap - ab * (vb * denom) - ac * (vc * denom));
+}}
+fn pyrVertex(k: f32, n: f32, r: f32, h: f32) -> vec3<f32> {{
+    let phi = (2.0 * k + 1.0) * 3.14159265359 / n;
+    return vec3<f32>(r * sin(phi), r * cos(phi), -h / 2.0);
+}}
+fn sdPyramid(p: vec3<f32>, r: f32, h: f32, n: f32) -> f32 {{
+    let apex = vec3<f32>(0.0, 0.0, h / 2.0);
+    var dist = 1e9;
+    var inside = p.z >= -h / 2.0;
+    let centroid = vec3<f32>(0.0, 0.0, -h / 6.0);
+    for (var k = 0; k < 64; k++) {{
+        if (f32(k) >= n) {{ break; }}
+        let a = pyrVertex(f32(k), n, r, h);
+        let b = pyrVertex((f32(k) + 1.0) % n, n, r, h);
+        dist = min(dist, sdTriangle(p, a, b, apex));
+        var normal = cross(b - a, apex - a);
+        let faceC = (a + b + apex) / 3.0;
+        if (dot(faceC - centroid, normal) < 0.0) {{ normal = -normal; }}
+        if (dot(p - a, normal) / max(length(normal), 1e-9) > 0.0) {{ inside = false; }}
+        if (k >= 1 && f32(k) < n - 1.0) {{
+            dist = min(dist, sdTriangle(p, pyrVertex(0.0, n, r, h), a, b));
+        }}
+    }}
+    return select(dist, -dist, inside);
+}}
+fn sdArrow(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> f32 {{
+    let ba = b - a;
+    let len = max(length(ba), 1e-9);
+    let u = ba / len;
+    let pa = p - a;
+    let t = clamp(dot(pa, u), 0.0, len * 0.75);
+    let shaft = length(pa - u * t) - 0.07;
+    let base = a + ba * 0.75;
+    let rel = p - base;
+    let z = dot(rel, u);
+    let radial = length(rel - u * z);
+    let headLen = len * 0.25;
+    let q = vec2<f32>(radial, z);
+    let dHead = min(segDist(q, vec2<f32>(0.0, 0.0), vec2<f32>(0.26, 0.0)),
+                    segDist(q, vec2<f32>(0.26, 0.0), vec2<f32>(0.0, headLen)));
+    let insideHead = z >= 0.0 && z <= headLen
+        && radial <= 0.26 * (1.0 - z / headLen);
+    return min(shaft, select(dHead, -dHead, insideHead));
+}}
+fn niceStep(raw: f32) -> f32 {{
+    let base = pow(10.0, floor(log(raw) / log(10.0)));
+    let m = raw / base;
+    var mult = 10.0;
+    if (m <= 1.0) {{ mult = 1.0; }} else if (m <= 2.0) {{ mult = 2.0; }}
+    else if (m <= 5.0) {{ mult = 5.0; }}
+    return base * mult;
+}}
+fn gridLine(q: vec2<f32>, step: f32, dq: f32) -> f32 {{
+    let g = abs(fract(q / step - vec2<f32>(0.5)) - vec2<f32>(0.5)) / (dq / step);
+    return 1.0 - min(min(g.x, g.y), 1.0);
+}}
 {funcs}
 {curve_funcs}
 fn sceneSDF(P: vec3<f32>) -> vec4<f32> {{
@@ -4278,26 +5363,76 @@ fn sceneNormal(p: vec3<f32>) -> vec3<f32> {{
                      k.yxy * sceneSDF(p + k.yxy * e).x +
                      k.xxx * sceneSDF(p + k.xxx * e).x);
 }}
+
+fn softShadow(p: vec3<f32>, n: vec3<f32>, light: vec3<f32>) -> f32 {{
+    if (u.quality < 0.5) {{ return 1.0; }}
+    let origin = p + n * 0.03;
+    var res = 1.0;
+    var t = 0.05;
+    var steps = 28;
+    if (u.quality < 1.5) {{ steps = 16; }}
+    for (var i = 0; i < 28; i++) {{
+        if (i >= steps) {{ break; }}
+        let d = sceneSDF(origin + light * t).x;
+        if (d < 0.002) {{ return 0.0; }}
+        res = min(res, 10.0 * d / t);
+        t += clamp(d * 0.85, 0.02, 0.6);
+        if (t > 14.0) {{ break; }}
+    }}
+    return clamp(res, 0.0, 1.0);
+}}
+fn ambientOcclusion(p: vec3<f32>, n: vec3<f32>) -> f32 {{
+    if (u.quality < 0.5) {{ return 1.0; }}
+    var occ = 0.0;
+    var weight = 1.0;
+    for (var i = 1; i <= 5; i++) {{
+        let hh = 0.04 + 0.09 * f32(i);
+        let d = sceneSDF(p + n * hh).x;
+        occ += max(hh - d, 0.0) * weight;
+        weight *= 0.72;
+    }}
+    return clamp(1.0 - 1.6 * occ, 0.25, 1.0);
+}}
+fn shade3D(p: vec3<f32>, base: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {{
+    let n = sceneNormal(p);
+    let light = normalize(vec3<f32>(0.6, -0.4, 0.9));
+    let diffuse = max(dot(n, light), 0.0);
+    var shadow = 1.0;
+    if (diffuse > 0.0) {{ shadow = softShadow(p, n, light); }}
+    let ao = ambientOcclusion(p, n);
+    let viewDir = normalize(eye - p);
+    let halfv = normalize(light + viewDir);
+    let spec = pow(max(dot(n, halfv), 0.0), 48.0) * 0.55 * shadow;
+    let fres = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.18;
+    let shade = (0.24 + 0.88 * diffuse * shadow) * ao;
+    return base * shade + vec3<f32>(spec + fres);
+}}
 fn blendCurve(col: vec3<f32>, f: f32, fw: f32, c: vec3<f32>) -> vec3<f32> {{
     let px = abs(f) / max(fw, 1e-9);
-    let a = 1.0 - smoothstep(1.1, 2.2, px);
+    let a = 1.0 - smoothstep(0.9, 1.8, px);
     return mix(col, c, a);
 }}
 fn render2D(frag: vec2<f32>, panelSize: vec2<f32>) -> vec3<f32> {{
     let q = (frag - panelSize * 0.5) / min(panelSize.x, panelSize.y) * u.scale + u.pan;
-    let dq = u.scale / min(panelSize.x, panelSize.y);   // وحدات q لكل بكسل
+    let dq = u.scale / min(panelSize.x, panelSize.y);
     var col = mix(vec3<f32>(0.063, 0.078, 0.137), vec3<f32>(0.980, 0.980, 0.969), u.light);
     if (u.axes > 0.5) {{
-        let g = abs(fract(q) - 0.5) / dq;
-        let grid = 1.0 - min(min(g.x, g.y), 1.0);
+        let major = niceStep(dq * 50.0);
+        let minor = major / 5.0;
         let gridCol = mix(vec3<f32>(0.16, 0.20, 0.34), vec3<f32>(0.882, 0.894, 0.910), u.light);
-        col = mix(col, gridCol, grid * 0.9);
-        let g5 = abs(fract(q / 5.0) - 0.5) / (dq / 5.0);
-        let grid5 = 1.0 - min(min(g5.x, g5.y), 1.0);
-        col = mix(col, gridCol * 0.75, grid5 * 0.7);
+        col = mix(col, gridCol, gridLine(q, minor, dq) * 0.35);
+        col = mix(col, gridCol * 0.82, gridLine(q, major, dq) * 0.85);
         let ax = abs(q) / dq;
         let axis = 1.0 - min(min(ax.x, ax.y), 1.0);
         col = mix(col, mix(vec3<f32>(0.75), vec3<f32>(0.30), u.light), axis);
+        let axisX = panelSize.x * 0.5 - u.pan.x / dq;
+        let axisY = panelSize.y * 0.5 - u.pan.y / dq;
+        let tickX = abs(fract(q.x / major + 0.5) - 0.5) * major / dq;
+        let tickY = abs(fract(q.y / major + 0.5) - 0.5) * major / dq;
+        let ticks = max(
+            (1.0 - smoothstep(0.8, 1.8, tickX)) * (1.0 - smoothstep(5.0, 7.0, abs(frag.y - axisY))),
+            (1.0 - smoothstep(0.8, 1.8, tickY)) * (1.0 - smoothstep(5.0, 7.0, abs(frag.x - axisX))));
+        col = mix(col, mix(vec3<f32>(0.75), vec3<f32>(0.30), u.light), ticks);
     }}
     {curve_lines}
     return col;
@@ -4318,25 +5453,51 @@ fn render3D(frag: vec2<f32>, panelSize: vec2<f32>) -> vec3<f32> {{
     let c0 = dot(eye, eye) - 72.25;
     let disc = b * b - c0;
     if (disc >= 0.0) {{
+        var maxSteps = 160;
+        var bisectSteps = 6;
+        if (u.quality < 0.5) {{ maxSteps = 48; bisectSteps = 0; }}
+        else if (u.quality < 1.5) {{ maxSteps = 96; bisectSteps = 3; }}
         var t = max(-b - sqrt(disc), 0.0);
+        var prevT = t;
         var hit = vec4<f32>(1e9, vec3<f32>(0.8));
         var p = eye;
+        var found = false;
+        var minD = 1e9;
+        var minT = t;
+        var minHit = hit;
         for (var i = 0; i < 160; i++) {{
+            if (i >= maxSteps) {{ break; }}
             p = eye + dir * t;
             hit = sceneSDF(p);
-            if (hit.x < 0.0025 || t > 45.0) {{ break; }}
-            t += max(hit.x * 0.85, 0.004);
+            if (hit.x < minD) {{ minD = hit.x; minT = t; minHit = hit; }}
+            let eps = 0.0015 + 0.0004 * t;
+            if (hit.x < eps) {{
+                var lo = prevT;
+                var hi = t;
+                for (var j = 0; j < 6; j++) {{
+                    if (j >= bisectSteps) {{ break; }}
+                    let mid = (lo + hi) * 0.5;
+                    let mh = sceneSDF(eye + dir * mid);
+                    if (mh.x < eps) {{ hi = mid; hit = mh; }} else {{ lo = mid; }}
+                }}
+                t = hi;
+                p = eye + dir * t;
+                found = true;
+                break;
+            }}
+            prevT = t;
+            t += max(hit.x * 0.85, 0.003);
+            if (t > 45.0) {{ break; }}
         }}
-        if (hit.x < 0.01 && t <= 45.0) {{
-            let n = sceneNormal(p);
-            let light = normalize(vec3<f32>(0.6, -0.4, 0.9));
-            let viewDir = normalize(eye - p);
-            let diffuse = max(dot(n, light), 0.0);
-            let halfv = normalize(light + viewDir);
-            let spec = pow(max(dot(n, halfv), 0.0), 48.0) * 0.55;
-            let fres = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.18;
-            let shade = 0.28 + 0.85 * diffuse;
-            col = hit.yzw * shade + vec3<f32>(spec + fres);
+        if (found) {{
+            col = shade3D(p, hit.yzw, eye);
+        }} else {{
+            let pxWorld = minT * 1.24 / panelSize.y;
+            if (minD < pxWorld * 1.4) {{
+                var cov = clamp(1.0 - (minD - pxWorld * 0.4) / pxWorld, 0.0, 1.0);
+                cov = cov * cov * (3.0 - 2.0 * cov);
+                col = mix(col, shade3D(eye + dir * minT, minHit.yzw, eye), cov);
+            }}
         }}
     }}
     return col;
@@ -4465,6 +5626,10 @@ fn scene_field_3d(scene: &Scene, p: [f64; 3]) -> f64 {
     for drawn in &scene.drawn {
         match drawn {
             Drawn::Solid(solid, color) => {
+                // تخطي AABB: صندوق أبعد من أفضل مسافة لا يحتاج حسابًا كاملًا
+                if let Some((lo, hi)) = solid_bounds(solid, true) {
+                    if aabb_dist(p, lo, hi) >= d { continue; }
+                }
                 d = d.min(sdf_solid(solid, p, *color).0);
             }
             Drawn::Implicit3D { expr, env, .. } => {
@@ -4517,12 +5682,16 @@ fn tri_normal(t: &Tri) -> [f64; 3] {
 
 /// شبكة مثلثات من حقل SDF بطريقة Marching Tetrahedra:
 /// كل مكعب شبكة يُقسَّم ٦ رباعيات، والسطح حيث تعبر الحواف الصفر.
-fn marching_tetrahedra(scene: &Scene, lo: [f64; 3], hi: [f64; 3]) -> Vec<Tri> {
+fn marching_tetrahedra(scene: &Scene, lo: [f64; 3], hi: [f64; 3],
+                       target_cell: f64, max_cells: usize) -> Vec<Tri> {
     let span = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     let max_span = span[0].max(span[1]).max(span[2]).max(1e-9);
-    // دقة الشبكة: ٤٨ خلية على أطول بعد — توازن نعومة/حجم ملف للطباعة
+    // دقة الشبكة من حجم الخلية المستهدف (وحدة النموذج ≈ مم في المقطّع)
+    // بسقف خلايا يحمي ذاكرة الموبايل في الوضع الهندسي الدقيق
+    let along = (max_span / target_cell).ceil() as usize;
+    let along = along.clamp(40, max_cells);
     let cells: [usize; 3] = [0, 1, 2].map(|a|
-        ((48.0 * span[a] / max_span).round() as usize).clamp(8, 48));
+        ((along as f64 * span[a] / max_span).round() as usize).clamp(8, along));
     let step = [span[0] / cells[0] as f64, span[1] / cells[1] as f64,
                 span[2] / cells[2] as f64];
     let pos = |i: usize, j: usize, k: usize| -> [f64; 3] {
@@ -4533,7 +5702,8 @@ fn marching_tetrahedra(scene: &Scene, lo: [f64; 3], hi: [f64; 3]) -> Vec<Tri> {
     let (nx, ny, nz) = (cells[0] + 1, cells[1] + 1, cells[2] + 1);
     let mut field = vec![0.0f64; nx * ny * nz];
     for k in 0..nz { for j in 0..ny { for i in 0..nx {
-        field[(k * ny + j) * nx + i] = scene_field_3d(scene, pos(i, j, k));
+        // إزاحة ضئيلة: رأس شبكة على السطح تمامًا لا يولّد مثلثات منحلة
+        field[(k * ny + j) * nx + i] = scene_field_3d(scene, pos(i, j, k)) + 1e-7;
     }}}
     let val = |i: usize, j: usize, k: usize| field[(k * ny + j) * nx + i];
     // أركان المكعب الثمانية ورباعياته الستة حول القطر الرئيسي
@@ -4603,12 +5773,48 @@ fn marching_tetrahedra(scene: &Scene, lo: [f64; 3], hi: [f64; 3]) -> Vec<Tri> {
             }
         }
     }}}
+    // إسقاط نيوتن: كل رأس على السطح الحقيقي f(p)=0 بدل تقريب الحافة الخطي
+    // p ← p − f(p)·∇f/|∇f|² (٣ خطوات، بقصّ طول الخطوة بحجم الخلية)
+    // الرؤوس المشتركة تتحرك بنفس الحساب الحتمي فتبقى الشبكة مغلقة مانعة للتسرب
+    let cell = step[0].min(step[1]).min(step[2]);
+    let eps = cell * 0.25;
+    for t in tris.iter_mut() {
+        for v in t.iter_mut() {
+            for _ in 0..3 {
+                let f = scene_field_3d(scene, *v);
+                if !f.is_finite() || f.abs() < 1e-9 { break; }
+                let mut grad = [0.0; 3];
+                for a in 0..3 {
+                    let (mut plus, mut minus) = (*v, *v);
+                    plus[a] += eps; minus[a] -= eps;
+                    grad[a] = (scene_field_3d(scene, plus)
+                        - scene_field_3d(scene, minus)) / (2.0 * eps);
+                }
+                let g2 = grad[0] * grad[0] + grad[1] * grad[1] + grad[2] * grad[2];
+                if g2 < 1e-12 { break; }
+                let mut delta = [f * grad[0] / g2, f * grad[1] / g2, f * grad[2] / g2];
+                let dl = (delta[0] * delta[0] + delta[1] * delta[1]
+                    + delta[2] * delta[2]).sqrt();
+                if dl > cell {
+                    for d in delta.iter_mut() { *d *= cell / dl; }
+                }
+                for a in 0..3 { v[a] -= delta[a]; }
+            }
+        }
+    }
+    // حذف المثلثات المنحلة صفرية المساحة بعد الإسقاط
+    tris.retain(|t| {
+        let n = tri_normal(t);
+        n.iter().all(|v| v.is_finite())
+            && (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) > 0.5
+    });
     tris
 }
 
 /// سطح ع = د(س، ص) كشبكة مثلثات (ورقة سطحية) لتصدير STL
-fn surface_triangles(expr: &Expr, env: &HashMap<String, Value>) -> Vec<Tri> {
-    let (range, n) = (6.0f64, 72usize);
+fn surface_triangles(expr: &Expr, env: &HashMap<String, Value>,
+                     precise: bool) -> Vec<Tri> {
+    let (range, n) = (6.0f64, if precise { 160usize } else { 80usize });
     let mut tris = Vec::new();
     let pt = |i: usize, j: usize| -> Option<[f64; 3]> {
         let x = -range + 2.0 * range * i as f64 / n as f64;
@@ -4629,17 +5835,24 @@ fn surface_triangles(expr: &Expr, env: &HashMap<String, Value>) -> Vec<Tri> {
 /// تصدير المجسمات ثلاثية الأبعاد إلى Binary STL للطباعة في معامل المدارس.
 /// الوحدة وحدة النموذج نفسها (برامج التقطيع تقرؤها ملليمترًا عادة).
 fn scene_stl_bytes(scene: &Scene) -> Result<Vec<u8>, String> {
+    scene_stl_bytes_quality(scene, true)
+}
+
+/// جودتا STL: سريعة (خلية ٠٫٢) وهندسية دقيقة (خلية ٠٫٠٥ بسقف خلايا
+/// يحمي الذاكرة) — وحدة النموذج نفسها، والمقطّعات تقرؤها ملليمترًا عادة.
+fn scene_stl_bytes_quality(scene: &Scene, precise: bool) -> Result<Vec<u8>, String> {
     if !scene_has_3d_solid(scene) {
         return Err("لا مجسّم ثلاثي الأبعاد في المشهد لتصديره STL؛ \
                     ارسم كرة أو مكعبًا أو سطحًا أولًا".into());
     }
     let mut tris: Vec<Tri> = Vec::new();
     if let Some((lo, hi)) = scene_bounds_3d(scene) {
-        tris.extend(marching_tetrahedra(scene, lo, hi));
+        let (target, cap) = if precise { (0.05, 128) } else { (0.2, 72) };
+        tris.extend(marching_tetrahedra(scene, lo, hi, target, cap));
     }
     for drawn in &scene.drawn {
         if let Drawn::Surface { expr, env, .. } = drawn {
-            tris.extend(surface_triangles(expr, env));
+            tris.extend(surface_triangles(expr, env, precise));
         }
     }
     if tris.is_empty() {
@@ -4669,137 +5882,170 @@ fn eastern_num(n: i32) -> String {
     }).collect()
 }
 
-/// تصدير الرسوم ثنائية الأبعاد إلى SVG: شبكة ومحاور س/ص بأرقام عربية،
-/// منحنيات وقطبية وضمنية وأشكال هندسية — قابل للطباعة في أوراق الامتحانات.
+/// تصدير الرسوم ثنائية الأبعاد إلى SVG: حدود تلقائية، شبكة صغرى/كبرى،
+/// شرطات وأرقام عربية وصفر، عينات متكيفة مع الانحناء وقطع عند خطوط
+/// التقارب، تظليل شفاف بحدود داكنة — قابل للطباعة في أوراق الامتحانات.
 fn scene_svg(scene: &Scene) -> Result<String, String> {
     let has2d = scene.drawn.iter().any(|d| !drawn_is_3d(d));
     if !has2d {
         return Err("لا رسم ثنائي الأبعاد في المشهد لتصديره SVG؛ \
                     ارسم منحنى ص = ... أو شكلًا هندسيًا أولًا".into());
     }
-    let (size, range) = (800.0f64, 6.5f64);
+    let size = 800.0f64;
+    let (cx, cy, range) = scene_bounds_2d(scene);
     let scale = size / (2.0 * range);
     let to_xy = |s: f64, p: f64| -> (f64, f64) {
-        (size / 2.0 + s * scale, size / 2.0 - p * scale)
+        (size / 2.0 + (s - cx) * scale, size / 2.0 - (p - cy) * scale)
     };
+    let dark = |c: Rgb| svg_color([(c[0] as f64 * 0.55) as u8,
+                                    (c[1] as f64 * 0.55) as u8,
+                                    (c[2] as f64 * 0.55) as u8]);
     let mut svg = String::new();
     svg.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     svg.push_str(&format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{0}\" height=\"{0}\" \
          viewBox=\"0 0 {0} {0}\" dir=\"rtl\">\n<title>رسم تبيان</title>\n\
          <desc>رسم رياضي ثنائي الأبعاد من لغة تبيان العربية (.tbn)</desc>\n\
+         <defs><marker id=\"arrow\" markerWidth=\"9\" markerHeight=\"9\" refX=\"7\" \
+         refY=\"4.5\" orient=\"auto\"><path d=\"M0 0L9 4.5L0 9Z\" \
+         fill=\"#444444\"/></marker></defs>\n\
          <rect width=\"{0}\" height=\"{0}\" fill=\"#ffffff\"/>\n", size as i32));
-    // شبكة ومحاور وأرقام تدريج
-    for g in -6..=6i32 {
-        let (x, _) = to_xy(g as f64, 0.0);
-        let (_, y) = to_xy(0.0, g as f64);
-        let (stroke, width) = if g == 0 { ("#555555", 1.6) } else { ("#e1e4e8", 1.0) };
+    // شبكة صغرى/كبرى متكيفة مع المقياس + شرطات + أرقام + صفر
+    let dq = 2.0 * range / size;
+    let major = nice_step(dq * 50.0);
+    let minor = major / 5.0;
+    let (x_lo, x_hi) = (cx - range, cx + range);
+    let (y_lo, y_hi) = (cy - range, cy + range);
+    let mut gx = (x_lo / minor).ceil() * minor;
+    while gx <= x_hi {
+        let (x, _) = to_xy(gx, 0.0);
+        let is_major = (gx / major).fract().abs() < 1e-6
+            || ((gx / major).fract() - 1.0).abs() < 1e-6;
         svg.push_str(&format!(
             "<line x1=\"{x:.1}\" y1=\"0\" x2=\"{x:.1}\" y2=\"{size:.0}\" \
-             stroke=\"{stroke}\" stroke-width=\"{width}\"/>\n\
-             <line x1=\"0\" y1=\"{y:.1}\" x2=\"{size:.0}\" y2=\"{y:.1}\" \
-             stroke=\"{stroke}\" stroke-width=\"{width}\"/>\n"));
-        if g != 0 {
+             stroke=\"{}\" stroke-width=\"{}\"/>\n",
+            if is_major { "#c9ced6" } else { "#e8eaee" },
+            if is_major { 1.1 } else { 0.7 }));
+        gx += minor;
+    }
+    let mut gy = (y_lo / minor).ceil() * minor;
+    while gy <= y_hi {
+        let (_, y) = to_xy(0.0, gy);
+        let is_major = (gy / major).fract().abs() < 1e-6
+            || ((gy / major).fract() - 1.0).abs() < 1e-6;
+        svg.push_str(&format!(
+            "<line x1=\"0\" y1=\"{y:.1}\" x2=\"{size:.0}\" y2=\"{y:.1}\" \
+             stroke=\"{}\" stroke-width=\"{}\"/>\n",
+            if is_major { "#c9ced6" } else { "#e8eaee" },
+            if is_major { 1.1 } else { 0.7 }));
+        gy += minor;
+    }
+    // المحوران بأسهم
+    let (axis_x, axis_y) = to_xy(0.0, 0.0);
+    if axis_y >= 0.0 && axis_y <= size {
+        svg.push_str(&format!(
+            "<line x1=\"0\" y1=\"{axis_y:.1}\" x2=\"{:.0}\" y2=\"{axis_y:.1}\" \
+             stroke=\"#444444\" stroke-width=\"1.8\" marker-end=\"url(#arrow)\"/>\n",
+            size - 4.0));
+    }
+    if axis_x >= 0.0 && axis_x <= size {
+        svg.push_str(&format!(
+            "<line x1=\"{axis_x:.1}\" y1=\"{size:.0}\" x2=\"{axis_x:.1}\" y2=\"4\" \
+             stroke=\"#444444\" stroke-width=\"1.8\" marker-end=\"url(#arrow)\"/>\n"));
+    }
+    // شرطات وأرقام عند كل خطوة كبرى
+    let label = |v: f64| -> String {
+        if (v - v.round()).abs() < 1e-9 { eastern_num(v.round() as i32) }
+        else {
+            format!("{v:.2}").trim_end_matches('0').trim_end_matches('.')
+                .chars().map(|c| match c {
+                    '0'..='9' => char::from_u32('٠' as u32 + c as u32 - '0' as u32).unwrap(),
+                    '-' => '−', '.' => '٫', _ => c,
+                }).collect()
+        }
+    };
+    let mut tx = (x_lo / major).ceil() * major;
+    while tx <= x_hi {
+        let (x, _) = to_xy(tx, 0.0);
+        if tx.abs() > 1e-9 && axis_y >= 0.0 && axis_y <= size {
             svg.push_str(&format!(
-                "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"15\" fill=\"#333333\" \
-                 text-anchor=\"middle\">{}</text>\n\
+                "<line x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{x:.1}\" y2=\"{:.1}\" \
+                 stroke=\"#444444\" stroke-width=\"1.6\"/>\n\
+                 <text x=\"{x:.1}\" y=\"{:.1}\" font-size=\"15\" fill=\"#333333\" \
+                 text-anchor=\"middle\">{}</text>\n",
+                axis_y - 6.0, axis_y + 6.0, axis_y + 22.0, label(tx)));
+        }
+        tx += major;
+    }
+    let mut ty = (y_lo / major).ceil() * major;
+    while ty <= y_hi {
+        let (_, y) = to_xy(0.0, ty);
+        if ty.abs() > 1e-9 && axis_x >= 0.0 && axis_x <= size {
+            svg.push_str(&format!(
+                "<line x1=\"{:.1}\" y1=\"{y:.1}\" x2=\"{:.1}\" y2=\"{y:.1}\" \
+                 stroke=\"#444444\" stroke-width=\"1.6\"/>\n\
                  <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"15\" fill=\"#333333\" \
                  text-anchor=\"middle\">{}</text>\n",
-                x, size / 2.0 + 20.0, eastern_num(g),
-                size / 2.0 + 16.0, y + 5.0, eastern_num(g)));
+                axis_x - 6.0, axis_x + 6.0, axis_x + 18.0, y + 5.0, label(ty)));
         }
+        ty += major;
+    }
+    if axis_x >= 0.0 && axis_x <= size && axis_y >= 0.0 && axis_y <= size {
+        svg.push_str(&format!(
+            "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"15\" fill=\"#333333\" \
+             text-anchor=\"middle\">٠</text>\n",
+            axis_x - 14.0, axis_y + 20.0));
     }
     svg.push_str(&format!(
         "<text x=\"{:.0}\" y=\"{:.1}\" font-size=\"22\" font-weight=\"bold\" \
          fill=\"#222222\">س</text>\n\
          <text x=\"{:.1}\" y=\"26\" font-size=\"22\" font-weight=\"bold\" \
          fill=\"#222222\">ص</text>\n",
-        size - 28.0, size / 2.0 - 10.0, size / 2.0 + 10.0));
-    let polyline = |pts: &[(f64, f64)], color: Rgb, close: bool| -> String {
+        size - 28.0, (axis_y - 12.0).clamp(24.0, size - 8.0),
+        (axis_x + 12.0).clamp(8.0, size - 28.0)));
+    let polyline = |pts: &[(f64, f64)], color: Rgb| -> String {
         if pts.len() < 2 { return String::new(); }
         let points: Vec<String> = pts.iter()
-            .map(|(x, y)| format!("{:.1},{:.1}", x, y)).collect();
+            .map(|(x, y)| format!("{:.2},{:.2}", x, y)).collect();
         format!("<polyline points=\"{}\" fill=\"none\" stroke=\"{}\" \
-                 stroke-width=\"2.5\" stroke-linejoin=\"round\"{}/>\n",
-                points.join(" "), svg_color(color),
-                if close { "" } else { "" })
+                 stroke-width=\"2.5\" stroke-linejoin=\"round\" \
+                 stroke-linecap=\"round\"/>\n",
+                points.join(" "), svg_color(color))
     };
+    let tol = 0.35 / scale;
     for drawn in &scene.drawn {
         match drawn {
             Drawn::Curve2D { expr, env, color } => {
-                let mut seg: Vec<(f64, f64)> = Vec::new();
-                let mut prev_y = f64::NAN;
-                for i in 0..=800 {
-                    let s = -range + 2.0 * range * i as f64 / 800.0;
-                    let p = eval_at(expr, env, s, 0.0, 0.0);
-                    // قطع عند اللانهاية/خط التقارب حتى لا يصل خط زائف الفرعين
-                    if p.is_nan() || p.abs() > range
-                        || (prev_y.is_finite() && (p - prev_y).abs() > 3.0) {
-                        svg.push_str(&polyline(&seg, *color, false));
-                        seg.clear();
-                        prev_y = f64::NAN;
-                        continue;
-                    }
-                    seg.push(to_xy(s, p));
-                    prev_y = p;
+                let f = |x: f64| Some((x, eval_at(expr, env, x, 0.0, 0.0)));
+                for seg in adaptive_segments(&f, x_lo, x_hi, tol, range * 0.9) {
+                    let pts: Vec<(f64, f64)> = seg.iter()
+                        .filter(|(_, y)| y.is_finite() && (*y - cy).abs() <= range * 1.02)
+                        .map(|(x, y)| to_xy(*x, *y)).collect();
+                    svg.push_str(&polyline(&pts, *color));
                 }
-                svg.push_str(&polyline(&seg, *color, false));
             }
             Drawn::Polar { expr, env, color } => {
-                let mut seg: Vec<(f64, f64)> = Vec::new();
-                for i in 0..=720 {
-                    let th = 2.0 * std::f64::consts::PI * i as f64 / 720.0;
+                let f = |th: f64| {
                     let r = eval_at(expr, env, th, 0.0, 0.0);
-                    if r.is_nan() || r.abs() > range * 1.5 {
-                        svg.push_str(&polyline(&seg, *color, false));
-                        seg.clear();
-                        continue;
-                    }
-                    seg.push(to_xy(r * th.cos(), r * th.sin()));
+                    Some((r * th.cos(), r * th.sin()))
+                };
+                for seg in adaptive_segments(&f, 0.0, 2.0 * std::f64::consts::PI,
+                                             tol, range * 0.9) {
+                    let pts: Vec<(f64, f64)> = seg.iter()
+                        .filter(|(x, y)| x.is_finite() && y.is_finite()
+                            && x.abs() <= range * 1.5 && y.abs() <= range * 1.5)
+                        .map(|(x, y)| to_xy(*x, *y)).collect();
+                    svg.push_str(&polyline(&pts, *color));
                 }
-                svg.push_str(&polyline(&seg, *color, false));
             }
             Drawn::Implicit2D { expr, env, color } => {
-                // Marching Squares: قطع مستقيمة قصيرة على منحنى f(س،ص)=٠
-                let n = 200usize;
-                let mut grid = vec![0.0f64; (n + 1) * (n + 1)];
-                for j in 0..=n { for i in 0..=n {
-                    let s = -range + 2.0 * range * i as f64 / n as f64;
-                    let p = range - 2.0 * range * j as f64 / n as f64;
-                    grid[j * (n + 1) + i] = eval_at(expr, env, s, p, 0.0);
-                }}
-                let pt = |i: usize, j: usize| -> (f64, f64) {
-                    to_xy(-range + 2.0 * range * i as f64 / n as f64,
-                          range - 2.0 * range * j as f64 / n as f64)
-                };
+                let segs = marching_squares(expr, env, (cx, cy), range, 320);
                 let mut d = String::new();
-                for j in 0..n { for i in 0..n {
-                    let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
-                    let mut crossings = Vec::new();
-                    for k in 0..4 {
-                        let (x0, y0) = corners[k];
-                        let (x1, y1) = corners[(k + 1) % 4];
-                        let (v0, v1) = (grid[y0 * (n + 1) + x0],
-                                        grid[y1 * (n + 1) + x1]);
-                        if v0.is_nan() || v1.is_nan() { continue; }
-                        if (v0 < 0.0) != (v1 < 0.0) {
-                            let t = v0 / (v0 - v1);
-                            let (a, b) = (pt(x0, y0), pt(x1, y1));
-                            crossings.push((a.0 + (b.0 - a.0) * t,
-                                            a.1 + (b.1 - a.1) * t));
-                        }
-                    }
-                    if crossings.len() >= 2 {
-                        d.push_str(&format!("M{:.1} {:.1}L{:.1} {:.1}",
-                            crossings[0].0, crossings[0].1,
-                            crossings[1].0, crossings[1].1));
-                    }
-                    if crossings.len() == 4 {
-                        d.push_str(&format!("M{:.1} {:.1}L{:.1} {:.1}",
-                            crossings[2].0, crossings[2].1,
-                            crossings[3].0, crossings[3].1));
-                    }
-                }}
+                for (a, b) in segs {
+                    let (x0, y0) = to_xy(a.0, a.1);
+                    let (x1, y1) = to_xy(b.0, b.1);
+                    d.push_str(&format!("M{x0:.2} {y0:.2}L{x1:.2} {y1:.2}"));
+                }
                 svg.push_str(&format!(
                     "<path d=\"{}\" fill=\"none\" stroke=\"{}\" \
                      stroke-width=\"2.5\" stroke-linecap=\"round\"/>\n",
@@ -4807,6 +6053,7 @@ fn scene_svg(scene: &Scene) -> Result<String, String> {
             }
             Drawn::Shape(shape, color) => {
                 let col = svg_color(*color);
+                let dcol = dark(*color);
                 match shape {
                     Shape2D::Segment(a, b) => {
                         let (x0, y0) = to_xy(a[0], a[1]);
@@ -4831,15 +6078,16 @@ fn scene_svg(scene: &Scene) -> Result<String, String> {
                     Shape2D::Polygon(pts, filled) => {
                         let points: Vec<String> = pts.iter().map(|p| {
                             let (x, y) = to_xy(p[0], p[1]);
-                            format!("{:.1},{:.1}", x, y)
+                            format!("{:.2},{:.2}", x, y)
                         }).collect();
                         svg.push_str(&format!(
                             "<polygon points=\"{}\" fill=\"{}\" fill-opacity=\"{}\" \
-                             stroke=\"{col}\" stroke-width=\"2.5\" \
+                             stroke=\"{}\" stroke-width=\"2.5\" \
                              stroke-linejoin=\"round\"/>\n",
                             points.join(" "),
                             if *filled { col.as_str() } else { "none" },
-                            if *filled { "0.30" } else { "0" }));
+                            if *filled { "0.35" } else { "0" },
+                            if *filled { dcol.as_str() } else { col.as_str() }));
                     }
                     Shape2D::Points(pts) => {
                         for p in pts {
@@ -4862,33 +6110,35 @@ fn scene_svg(scene: &Scene) -> Result<String, String> {
                             for i in 0..*n {
                                 let x0 = a + w * i as f64;
                                 let fx = eval_at(expr, env, x0 + w / 2.0, 0.0, 0.0);
-                                if fx.is_nan() { continue; }
+                                if !fx.is_finite() { continue; }
                                 let (px, py) = to_xy(x0, fx.max(0.0));
                                 let (_, py2) = to_xy(x0, fx.min(0.0));
                                 svg.push_str(&format!(
                                     "<rect x=\"{px:.1}\" y=\"{py:.1}\" \
                                      width=\"{:.1}\" height=\"{:.1}\" fill=\"{col}\" \
-                                     fill-opacity=\"0.35\" stroke=\"{col}\"/>\n",
+                                     fill-opacity=\"0.35\" stroke=\"{dcol}\" \
+                                     stroke-width=\"1.2\"/>\n",
                                     w * scale, (py2 - py).abs()));
                             }
                         } else {
+                            let f = |x: f64| Some((x, eval_at(expr, env, x, 0.0, 0.0)));
                             let mut pts: Vec<(f64, f64)> = Vec::new();
-                            for i in 0..=400 {
-                                let x = a + (b - a) * i as f64 / 400.0;
-                                let fx = eval_at(expr, env, x, 0.0, 0.0);
-                                if fx.is_finite() { pts.push(to_xy(x, fx)); }
+                            for seg in adaptive_segments(&f, *a, *b, tol, range * 0.9) {
+                                pts.extend(seg.iter()
+                                    .filter(|(_, y)| y.is_finite())
+                                    .map(|(x, y)| to_xy(*x, *y)));
                             }
                             if pts.len() >= 2 {
                                 let (xa, ya) = to_xy(*a, 0.0);
                                 let (xb, _) = to_xy(*b, 0.0);
-                                let mut d = format!("M{xa:.1} {ya:.1}");
+                                let mut d = format!("M{xa:.2} {ya:.2}");
                                 for (x, y) in &pts {
-                                    d.push_str(&format!("L{x:.1} {y:.1}"));
+                                    d.push_str(&format!("L{x:.2} {y:.2}"));
                                 }
-                                d.push_str(&format!("L{xb:.1} {ya:.1}Z"));
+                                d.push_str(&format!("L{xb:.2} {ya:.2}Z"));
                                 svg.push_str(&format!(
                                     "<path d=\"{d}\" fill=\"{col}\" \
-                                     fill-opacity=\"0.35\" stroke=\"{col}\" \
+                                     fill-opacity=\"0.38\" stroke=\"{dcol}\" \
                                      stroke-width=\"2\"/>\n"));
                             }
                         }
@@ -4911,7 +6161,7 @@ fn run_source(src: &str) -> Result<Interp, String> {
 /// تشغيل بقيم خارجية من الواجهة: منزلقات وزمن لقطة PNG ومحاور (@axes=0/1).
 fn run_source_params(src: &str, overrides: &HashMap<String, f64>) -> Result<Interp, String> {
     let toks = lex(src)?;
-    let mut parser = Parser { toks, pos: 0 };
+    let mut parser = Parser { toks, pos: 0, depth: 0 };
     let stmts = parser.parse_program()?;
     let mut interp = Interp::new();
     interp.overrides = overrides.clone();
@@ -5633,6 +6883,156 @@ mod tests {
         let w = red.iter().map(|p| p.0).max().unwrap() - red.iter().map(|p| p.0).min().unwrap();
         let h = red.iter().map(|p| p.1).max().unwrap() - red.iter().map(|p| p.1).min().unwrap();
         assert!((w as i32 - h as i32).abs() <= 3, "الدائرة دائرة: {}×{}", w, h);
+    }
+
+    #[test]
+    fn graphics_quality_upgrade() {
+        // ألوان افتراضية متباينة متتالية
+        let it = eval_src("ارسم ص = س\nارسم ص = -س\nارسم ص = س²\n");
+        let colors: Vec<Rgb> = it.scene.drawn.iter().map(|d| match d {
+            Drawn::Curve2D { color, .. } => *color,
+            _ => [0, 0, 0],
+        }).collect();
+        assert!(colors[0] != colors[1] && colors[1] != colors[2]
+            && colors[0] != colors[2], "ألوان متباينة: {:?}", colors);
+        // قطع عند خط التقارب: ١/س فرعان لا يصلهما خط
+        let f = |x: f64| Some((x, 1.0 / x));
+        let segs = adaptive_segments(&f, -6.5, 6.5, 0.01, 5.0);
+        assert!(segs.len() >= 2, "فرعا ١/س منفصلان: {}", segs.len());
+        for seg in &segs {
+            assert!(seg.iter().all(|(x, _)| *x > 0.0)
+                || seg.iter().all(|(x, _)| *x < 0.0), "لا عبور لخط التقارب");
+        }
+        // حدود تلقائية تتبع العنصر البعيد
+        let it = eval_src("ارسم (س - ١٠)² + ص² = ٤\n");
+        let (cx, _cy, range) = scene_bounds_2d(&it.scene);
+        assert!(cx > 5.0 && range > 2.0, "auto-fit: cx={} range={}", cx, range);
+        // هرم وسهم دقيقان برمجيًا
+        let pyr = Solid::Pyramid(4, Dyn::Const(2.0), Dyn::Const(3.0));
+        assert!(sdf_solid(&pyr, [0.0, 0.0, 0.0], [0, 0, 0]).0 < 0.0, "داخل الهرم");
+        assert!(sdf_solid(&pyr, [0.0, 0.0, 2.5], [0, 0, 0]).0 > 0.9, "فوق القمة");
+        assert!(sdf_solid(&pyr, [0.0, 0.0, -1.5], [0, 0, 0]).0.abs() < 1e-9,
+            "مركز القاعدة على السطح");
+        let arrow = Solid::Arrow([0.0, 0.0, 0.0], [0.0, 0.0, 4.0]);
+        assert!(sdf_solid(&arrow, [0.0, 0.0, 1.0], [0, 0, 0]).0 < 0.0, "عمود السهم");
+        assert!(sdf_solid(&arrow, [0.0, 0.0, 3.9], [0, 0, 0]).0 < 0.0, "رأس السهم");
+        assert!(sdf_solid(&arrow, [1.0, 0.0, 3.5], [0, 0, 0]).0 > 0.5, "بجوار الرأس");
+        // الشيدران: جودة تدريجية + بحث ثنائي + ظل/AO + شبكة متكيفة + AABB
+        let it = eval_src("د(س) = س²\nارسم ص = س²\n\
+            ارسم مساحة_تحت_المنحنى(د، من: ٠، إلى: ٢)\n\
+            ارسم هرم(٤، ٢، ٣)\nارسم سهم((٠، ٠، ٠)، (٢، ٢، ٢))\n");
+        for lang in [ShaderLang::Glsl, ShaderLang::Wgsl] {
+            let sh = scene_shader(&it.scene, lang).unwrap();
+            for needle in ["softShadow", "ambientOcclusion", "niceStep",
+                           "gridLine", "aabbDist", "sdPyramid", "sdArrow",
+                           "bisectSteps", "0.38"] {
+                assert!(sh.contains(needle), "الشيدر يحوي {} ({:?})", needle, lang);
+            }
+            assert!(sh.contains("uQuality") || sh.contains("u.quality"),
+                "uniform الجودة ({:?})", lang);
+        }
+        // STL: دقيق أكثر مثلثات، مغلق مانع للتسرب، رؤوس على السطح
+        let it = eval_src("ارسم كرة(٢)\n");
+        let fast = scene_stl_bytes_quality(&it.scene, false).unwrap();
+        let precise = scene_stl_bytes_quality(&it.scene, true).unwrap();
+        let tri_count = |b: &[u8]| u32::from_le_bytes(b[80..84].try_into().unwrap());
+        assert!(tri_count(&precise) > tri_count(&fast),
+            "الدقيق أكثر مثلثات: {} > {}", tri_count(&precise), tri_count(&fast));
+        let mut edges: HashMap<(u32, u32, u32, u32, u32, u32), usize> = HashMap::new();
+        let mut max_field = 0.0f64;
+        for i in 0..tri_count(&precise) as usize {
+            let base = 84 + i * 50 + 12;
+            let mut verts = [[0f32; 3]; 3];
+            for v in 0..3 { for a in 0..3 {
+                let o = base + (v * 3 + a) * 4;
+                verts[v][a] = f32::from_le_bytes(precise[o..o + 4].try_into().unwrap());
+            }}
+            for v in &verts {
+                let f = scene_field_3d(&it.scene,
+                    [v[0] as f64, v[1] as f64, v[2] as f64]).abs();
+                max_field = max_field.max(f);
+            }
+            for e in 0..3 {
+                let (a, b) = (verts[e], verts[(e + 1) % 3]);
+                let ka = (a[0].to_bits(), a[1].to_bits(), a[2].to_bits());
+                let kb = (b[0].to_bits(), b[1].to_bits(), b[2].to_bits());
+                let key = if ka < kb {
+                    (ka.0, ka.1, ka.2, kb.0, kb.1, kb.2)
+                } else { (kb.0, kb.1, kb.2, ka.0, ka.1, ka.2) };
+                *edges.entry(key).or_insert(0) += 1;
+            }
+        }
+        let mut hist: HashMap<usize, usize> = HashMap::new();
+        for c in edges.values() { *hist.entry(*c).or_insert(0) += 1; }
+        assert!(edges.values().all(|c| *c == 2),
+            "كل حافة مشتركة بين مثلثين (manifold مغلق): {:?}", hist);
+        assert!(max_field < 0.02, "رؤوس نيوتن على السطح: {}", max_field);
+        // SVG: صفر وشبكة وشفافية وأسهم وعينات متكيفة كثيفة
+        let it = eval_src("د(س) = س²\nارسم ص = جا(٥س)\n\
+            ارسم مساحة_تحت_المنحنى(د، من: ٠، إلى: ٢)\n");
+        let svg = scene_svg(&it.scene).unwrap();
+        assert!(svg.contains(">٠<"), "صفر عند الأصل");
+        assert!(svg.contains("fill-opacity=\"0.38\""), "تظليل ٠٫٣٨");
+        assert!(svg.contains("marker-end"), "أسهم المحاور");
+        assert!(svg.contains("#e8eaee"), "شبكة صغرى");
+        let pts = svg.matches(',').count();
+        assert!(pts > 200, "عينات متكيفة كثيفة: {}", pts);
+        // تكامل ومشتقة بقيم معلومة
+        let it = eval_src("د(س) = س³\nاطبع ميل_المماس(د، عند: ٢)\n\
+            هـ(س) = س²\nاطبع تكامل_محدد(هـ، من: ٠، إلى: ٢)\n");
+        let slope: f64 = it.output[0].parse().unwrap();
+        let area: f64 = it.output[1].parse().unwrap();
+        assert!((slope - 12.0).abs() < 1e-6, "مشتقة س³ عند ٢: {}", slope);
+        assert!((area - 8.0 / 3.0).abs() < 1e-3, "تكامل س²: {}", area);
+        // AA في PNG: بكسلات وسيطة على حافة المنحنى
+        let it = eval_src("ارسم ص = س بلون أحمر\n");
+        let mut cv = Canvas::new(400, 400, [255, 255, 255]);
+        render_2d(&mut cv, &it.scene, 0, 0, 400, 400);
+        let mid = cv.px.iter().filter(|px|
+            px[0] > 80 && px[0] as i32 - px[1] as i32 > 30
+            && **px != [220, 50, 47])
+            .count();
+        assert!(mid > 20, "بكسلات AA وسيطة: {}", mid);
+    }
+
+    #[test]
+    fn hardening_regressions() {
+        // حدود ذاكرة: رفض فوري برسالة عربية قبل أي تخصيص
+        for src in [
+            "د(س) = س²\nارسم مساحة_تحت_المنحنى(د، من: ٠، إلى: ٢).مستطيلات(٢٠٠٠٠٠٠)\n",
+            "ارسم مضلع_منتظم(١٠٠٠٠٠٠٠٠، ٥)\n",
+            "اطبع عاملي(١٠٠٠)\n",
+            "اطبع وسيط([١ ÷ ٠، ٢])\n",
+        ] {
+            let err = run_source(src).err()
+                .unwrap_or_else(|| panic!("يجب أن يُرفض: {}", src));
+            assert!(err.chars().any(|c| ('\u{0600}'..='\u{06ff}').contains(&c)),
+                "رسالة عربية: {}", err);
+        }
+        assert!(checked_count(1e18, 3, 10_000, "مضلع_منتظم").is_err());
+        assert!(checked_count(f64::NAN, 1, 10, "س").is_err());
+        assert!(checked_count(f64::INFINITY, 1, 10, "س").is_err());
+        assert_eq!(checked_count(8.0, 1, 2_000, "مستطيلات").unwrap(), 8);
+        // وسيط سليم لا يزال يعمل، وعاملي صغير يعمل
+        let it = eval_src("اطبع وسيط([٣، ١، ٢])\nاطبع عاملي(٥)\n");
+        assert_eq!(it.output, vec!["2".to_string(), "120".to_string()]);
+        // قصّ اللوحة: دائرة وخط عملاقان ينتهيان فورًا
+        let t0 = std::time::Instant::now();
+        let mut cv = Canvas::new(100, 100, [0, 0, 0]);
+        cv.disc(50.0, 50.0, 1_000_000_000.0, [255, 255, 255]);
+        cv.line(-1_000_000_000.0, 0.0, 1_000_000_000.0, 100.0, [255, 0, 0], 1.0);
+        cv.disc_aa(50.0, 50.0, 1_000_000_000.0, [0, 255, 0]);
+        cv.line_aa(-1_000_000_000.0, 50.0, 1_000_000_000.0, 50.0, [0, 0, 255], 1.0);
+        assert!(t0.elapsed().as_millis() < 50,
+            "قصّ اللوحة سريع: {:?}", t0.elapsed());
+        // تعشيش أقواس عملاق: خطأ عربي فوري لا انهيار مكدس
+        let deep = format!("اطبع {}١{}\n", "(".repeat(50_000), ")".repeat(50_000));
+        let err = run_source(&deep).err().unwrap();
+        assert!(err.contains("تعشيش"), "خطأ تعشيش عربي: {}", err);
+        // سقف عناصر المشهد
+        let err = run_source("لكل ن في ١..٢٠٠٥:\n    ارسم كرة(٠٫١)\n")
+            .err().unwrap();
+        assert!(err.contains("الحد الأقصى"), "سقف المشهد: {}", err);
     }
 
 }

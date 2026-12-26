@@ -225,8 +225,11 @@ pub unsafe extern "C" fn tibyan_export_stl_params(
         (Some(a), Some(b)) => (a, b),
         _ => return result_buffer(1, "المصدر ليس UTF-8 سليمًا".as_bytes()),
     };
-    match run_source_params(&src, &parse_params(&params))
-        .and_then(|interp| scene_stl_bytes(&interp.scene)) {
+    let parsed = parse_params(&params);
+    // جودة STL من الواجهة: @stlQuality=1 هندسية دقيقة، 0 سريعة
+    let precise = parsed.get("@stlQuality").map(|v| *v > 0.5).unwrap_or(true);
+    match run_source_params(&src, &parsed)
+        .and_then(|interp| scene_stl_bytes_quality(&interp.scene, precise)) {
         Ok(bytes) => result_buffer(0, &bytes),
         Err(e) => result_buffer(1, e.as_bytes()),
     }
