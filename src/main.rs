@@ -74,7 +74,7 @@ fn suggest<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<
 const BUILTIN_NAMES: &[&str] = &[
     "ارسم", "معادله", "منزلق", "داله", "ارجع", "اطبع", "اذا", "والا", "لكل",
     "طالما", "بلون", "عند", "درجه", "درجات", "راديان", "طرح", "فرق", "اتحاد", "تقاطع",
-    "جا", "جتا", "ظا", "قا", "قتا", "ظتا", "قوس_جا", "قوس_جتا", "قوس_ظا",
+    "جا", "جتا", "ظا", "قا", "قتا", "ظتا", "قوس_جا", "قوس_جتا", "قوس_ظا", "معكوس_جا", "معكوس_جتا", "معكوس_ظا", "باي", "مستوي", "وسط_حسابي", "نها", "دايري",
     "جذر", "لو", "لو_ه", "مطلق", "مقياس",
     "كره", "مكعب", "اسطوانه", "مخروط", "طورس", "حلقه", "زمن", "يساوي", "صح", "خطا",
     "احمر", "ازرق", "اخضر", "ذهبي", "سماوي", "وردي", "برتقالي", "بنفسجي",
@@ -107,7 +107,8 @@ fn arabic_count(n: usize, one: &str, two: &str, few: &str, many: &str) -> String
     }
 }
 fn drawn_count_text(n: usize) -> String {
-    format!("رُسم {}", arabic_count(n, "عنصر", "عنصران", "عناصر", "عنصرًا"))
+    if n == 0 { "لم يُرسم أي عنصر".to_string() }
+    else { format!("رُسم {}", arabic_count(n, "عنصر", "عنصران", "عناصر", "عنصرًا")) }
 }
 /// توحيد عرض الأرقام: مشرقية (٠١٢٣) أو غربية (0123) حسب إعداد المستخدم.
 fn localize_digits(text: &str, eastern: bool) -> String {
@@ -281,7 +282,7 @@ fn lex(src: &str) -> Result<Vec<Token>, String> {
                 if ["..", "+=", "-=", "*=", "==", "≠", "≤", "≥"].contains(&two.as_str()) {
                     toks.push(Token { tok: Tok::Sym(two), line });
                     i += 2;
-                } else if "+-×*÷/^=<>(),،:.[]{}".contains(c) {
+                } else if "+-×*÷/^=<>(),،:.[]{}|".contains(c) {
                     toks.push(Token { tok: Tok::Sym(c.to_string()), line });
                     i += 1;
                 } else {
@@ -763,7 +764,7 @@ impl Parser {
             } else if self.is_kw("درجه") || self.is_kw("درجات") {
                 self.bump();
                 e = Expr::Unary("درجه".into(), Box::new(e));
-            } else if self.is_kw("راديان") {
+            } else if self.is_kw("راديان") || self.is_kw("دايري") {
                 self.bump();
                 e = Expr::Unary("راديان".into(), Box::new(e));
             } else { break; }
@@ -808,9 +809,19 @@ impl Parser {
                 }
                 if name == "صح" { return Ok(Expr::Bool(true)); }
                 if name == "خطا" { return Ok(Expr::Bool(false)); }
+                // جا⁻¹(س) صيغة الأس للدالة العكسية في المنهج
+                if ["جا","جتا","ظا"].contains(&name.as_str())
+                    && self.is_sym("^")
+                    && matches!(self.peek2(), Tok::Num(n) if *n == -1.0) {
+                    self.bump(); self.bump();
+                    let args = self.parse_args()?;
+                    return Ok(Expr::Call(format!("معكوس_{}", name), args));
+                }
                 if self.is_sym("(") {
                     let args = self.parse_args()?;
                     Ok(Expr::Call(name, args))
+                } else if name == "مستوي" || name == "مستو" {
+                    Ok(Expr::Call(name, Vec::new()))
                 } else {
                     Ok(Expr::Var(name))
                 }
@@ -830,6 +841,12 @@ impl Parser {
                     self.expect_sym(")")?;
                     Ok(first)
                 }
+            }
+            Tok::Sym(s) if s == "|" => {
+                // |س| مقياس (قيمة مطلقة) برمز المنهج
+                let inner = self.parse_expr()?;
+                self.expect_sym("|")?;
+                Ok(Expr::Call("مقياس".into(), vec![inner]))
             }
             Tok::Sym(s) if s == "[" => {
                 let mut items = Vec::new();
@@ -1195,7 +1212,10 @@ impl Interp {
         vars.insert("ط".to_string(), Value::Num(std::f64::consts::PI));
         // «زمن»: ثوانٍ منذ بدء التشغيل؛ في الشيدر uTime/u.time، وفي PNG زمن اللقطة
         vars.insert("زمن".to_string(), Value::Num(0.0));
-        vars.insert("هـ".to_string(), Value::Num(std::f64::consts::E));
+        vars.insert("ه".to_string(), Value::Num(std::f64::consts::E));
+        vars.insert("باي".to_string(), Value::Num(std::f64::consts::PI));
+        vars.insert("π".to_string(), Value::Num(std::f64::consts::PI));
+        vars.insert("سيتا".to_string(), Value::Num(0.0));
         // الوحدة التخيلية بمصطلح المنهج المصري: ٣ + ٤ت
         vars.insert("ت".to_string(), Value::Complex(0.0, 1.0));
         // تدرجات مكتبة «ألوان» العلمية للأسطح
@@ -1982,7 +2002,7 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
             // فتُعالج قبل تقييم المعاملات: مماس(د، عند: ١)،
             // مساحة_تحت_المنحنى(د، من: ٠، إلى: ٢، مستطيلات: ١٠)
             if ["مماس", "ميل_المماس", "مشتقه", "مساحه_تحت_المنحني",
-                "تكامل_محدد", "نهايه"].contains(&name.as_str()) {
+                "تكامل_محدد", "نهايه", "نها"].contains(&name.as_str()) {
                 if args.len() < 2 {
                     return Err(format!("«{}» تحتاج دالة وقيمة", name));
                 }
@@ -2026,7 +2046,7 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                     }
                     "ميل_المماس" | "مشتقه" =>
                         Value::Num(derivative_at(&f_expr, vars, nums[0])),
-                    "نهايه" => {
+                    "نهايه" | "نها" => {
                         // نهاية د عند نقطة: تقريب عددي من الجانبين
                         let (at, h) = (nums[0], 1e-6);
                         let l = eval_at(&f_expr, vars, at - h, 0.0, 0.0);
@@ -2078,13 +2098,13 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                 "قا" => { need(1)?; Ok(Value::Num(1.0 / to_rad(nums[0], vars).cos())) }
                 "قتا" => { need(1)?; Ok(Value::Num(1.0 / to_rad(nums[0], vars).sin())) }
                 "ظتا" => { need(1)?; Ok(Value::Num(1.0 / to_rad(nums[0], vars).tan())) }
-                "قوس_جا" | "جا_عكسيه" => { need(1)?; Ok(Value::Num(from_rad(nums[0].asin(), vars))) }
-                "قوس_جتا" | "جتا_عكسيه" => { need(1)?; Ok(Value::Num(from_rad(nums[0].acos(), vars))) }
-                "قوس_ظا" | "ظا_عكسيه" => { need(1)?; Ok(Value::Num(from_rad(nums[0].atan(), vars))) }
-                "جذر" | "sqrt" => { need(1)?; Ok(Value::Num(nums[0].sqrt())) }
+                "قوس_جا" | "جا_عكسيه" | "معكوس_جا" => { need(1)?; if nums[0].abs()>1.0 { return Err("معكوس جا يحتاج قيمة بين -١ و١".into()); } Ok(Value::Num(from_rad(nums[0].asin(), vars))) }
+                "قوس_جتا" | "جتا_عكسيه" | "معكوس_جتا" => { need(1)?; if nums[0].abs()>1.0 { return Err("معكوس جتا يحتاج قيمة بين -١ و١".into()); } Ok(Value::Num(from_rad(nums[0].acos(), vars))) }
+                "قوس_ظا" | "ظا_عكسيه" | "معكوس_ظا" => { need(1)?; Ok(Value::Num(from_rad(nums[0].atan(), vars))) }
+                "جذر" | "sqrt" => { need(1)?; if nums[0]<0.0 { return Err("الجذر التربيعي لعدد سالب غير معرّف في الأعداد الحقيقية".into()); } Ok(Value::Num(nums[0].sqrt())) }
                 // في منهج مصر: لو للأساس ١٠، ولو_هـ للوغاريتم الطبيعي
-                "لو" | "log" => { need(1)?; Ok(Value::Num(nums[0].log10())) }
-                "لو_ه" | "ln" => { need(1)?; Ok(Value::Num(nums[0].ln())) }
+                "لو" | "log" => { need(1)?; if nums[0]<=0.0 { return Err("اللوغاريتم يحتاج عددًا موجبًا".into()); } Ok(Value::Num(nums[0].log10())) }
+                "لو_ه" | "ln" => { need(1)?; if nums[0]<=0.0 { return Err("اللوغاريتم يحتاج عددًا موجبًا".into()); } Ok(Value::Num(nums[0].ln())) }
                 // المقياس: قيمة مطلقة لعدد، ومقياس عدد مركب، ومعيار متجه
                 "مطلق" | "مقياس" | "معيار" | "abs" => Ok(Value::Num(match vals.first() {
                     Some(Value::Complex(a, b)) => (a * a + b * b).sqrt(),
@@ -2323,13 +2343,13 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                     _ => Err("«سعة» تعمل على عدد مركب".into()),
                 },
                 // ===== مكتبة «إحصاء» =====
-                "متوسط" | "الوسط_الحسابي" | "وسيط" | "منوال" | "انحراف_معياري"
+                "متوسط" | "الوسط_الحسابي" | "وسط_حسابي" | "وسط" | "وسيط" | "منوال" | "انحراف_معياري"
                 | "تباين" | "مدي" | "المدي" => {
                     let mut data = arg_list(&vals)?;
                     if data.is_empty() { return Err("قائمة بيانات فارغة".into()); }
                     let mean = data.iter().sum::<f64>() / data.len() as f64;
                     Ok(match name.as_str() {
-                        "متوسط" | "الوسط_الحسابي" => Value::Num(mean),
+                        "متوسط" | "الوسط_الحسابي" | "وسط_حسابي" | "وسط" => Value::Num(mean),
                         "وسيط" => {
                             data.sort_by(|a, b| a.partial_cmp(b).unwrap());
                             let n = data.len();
@@ -2437,6 +2457,12 @@ fn eval_expr_xyz(e: &Expr, vars: &HashMap<String, Value>,
                     need(2)?;
                     Ok(Value::Solid(Box::new(Solid::Torus(
                         dyn_of(&args[0], vars, funcs.as_ref()), dyn_of(&args[1], vars, funcs.as_ref())))))
+                }
+                "مستوي" | "مستو" => {
+                    // مستوى: لوح رفيع، أبعاده اختيارية (مستوى / مستوى(١٠، ٨))
+                    let a = args.get(0).map(|e| dyn_of(e, vars, funcs.as_ref())).unwrap_or(Dyn::Const(10.0));
+                    let b = args.get(1).map(|e| dyn_of(e, vars, funcs.as_ref())).unwrap_or(Dyn::Const(10.0));
+                    Ok(Value::Solid(Box::new(Solid::Cube(a, b, Dyn::Const(0.1)))))
                 }
                 // أشكال رباعية بمصطلحات المنهج (مملوءة، متمركزة حول الأصل)
                 "مربع" | "مستطيل" | "متوازي_اضلاع" | "معين" | "شبه_منحرف" => {
@@ -3482,8 +3508,8 @@ fn expr_shader(e: &Expr, env: &HashMap<String, Value>, lang: ShaderLang,
             let f = match name.as_str() {
                 "جا" | "sin" => "sin", "جتا" | "cos" => "cos", "ظا" | "tan" => "tan",
                 "قا" => "sec", "قتا" => "csc", "ظتا" => "cot",
-                "قوس_جا" | "جا_عكسيه" => "asin", "قوس_جتا" | "جتا_عكسيه" => "acos",
-                "قوس_ظا" | "ظا_عكسيه" => "atan",
+                "قوس_جا" | "جا_عكسيه" | "معكوس_جا" => "asin", "قوس_جتا" | "جتا_عكسيه" | "معكوس_جتا" => "acos",
+                "قوس_ظا" | "ظا_عكسيه" | "معكوس_ظا" => "atan",
                 "جذر" | "sqrt" => "sqrt", "لو" | "log" => "log10",
                 "لو_ه" | "ln" => "log",
                 "مطلق" | "مقياس" | "abs" => "abs", "اس" | "اسي" | "exp" => "exp",
@@ -5488,4 +5514,18 @@ mod tests {
         let err = run_source("اطبع مجهول\n").err().unwrap();
         assert!(err.contains("غير معرّف"));
     }
+    #[test]
+    fn qa_audit_curriculum_aliases() {
+        // تدقيق QA: مرادفات منهج مصر التي كانت مكسورة فعليًا
+        let it = eval_src("اطبع باي\nاطبع π\nاطبع هـ\nاطبع معكوس_جا(١)\nاطبع جا⁻¹(١)\nاطبع |-٥|\nاطبع وسط_حسابي([١، ٢، ٣])\nاطبع وسط([١، ٢، ٣])\nارسم مستوى\nارسم مستوٍ\nارسم مستوي\nد(س) = س²\nاطبع نها(د، عند: ٢)\nاطبع جا((ط÷٦) دائري)\n");
+        assert_eq!(it.output[0], it.output[1]);
+        assert!(it.output[3].starts_with("1.5708"));
+        assert_eq!(it.output[5], "5");
+        assert_eq!(it.output[6], "2");
+        assert_eq!(it.scene.drawn.len(), 3);
+        assert!(run_source("اطبع جذر(-١)\n").is_err());
+        assert!(run_source("اطبع لو(٠)\n").is_err());
+        assert_eq!(drawn_count_text(0), "لم يُرسم أي عنصر");
+    }
+
 }
