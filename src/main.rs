@@ -3039,14 +3039,20 @@ fn sdf_solid(solid: &Solid, p: [f64; 3], base_color: Rgb) -> (f64, Rgb) {
                 + d[0].max(d[1]).min(0.0), base_color)
         }
         Solid::Cone(r, h) => {
-            // مخروط قمته لأعلى على محور ع
-            let (r, h) = (r.val(), h.val());
-            let q = (p[0]*p[0] + p[1]*p[1]).sqrt();
-            let t = ((p[2] + h / 2.0) / h).clamp(0.0, 1.0);
-            let radius_at = r * (1.0 - t);
-            let side = (q - radius_at) * (h / (h*h + r*r).sqrt());
-            let cap = (p[2].abs() - h / 2.0).max(-(p[2] + h / 2.0));
-            (side.max(cap.min(side + 1.0)).max(p[2] - h / 2.0).max(-h / 2.0 - p[2]), base_color)
+            // مخروط قمته لأعلى: SDF دقيق capped cone (نصف الارتفاع hh،
+            // نصف قطر القاعدة r والقمة صفر)
+            let (r, hh) = (r.val(), h.val() / 2.0);
+            let q = [(p[0]*p[0] + p[1]*p[1]).sqrt(), p[2]];
+            let k1 = [0.0, hh];
+            let k2 = [-r, 2.0 * hh];
+            let ca = [q[0] - q[0].min(if q[1] < 0.0 { r } else { 0.0 }),
+                      q[1].abs() - hh];
+            let t = (((k1[0]-q[0])*k2[0] + (k1[1]-q[1])*k2[1])
+                / (k2[0]*k2[0] + k2[1]*k2[1]).max(1e-12)).clamp(0.0, 1.0);
+            let cb = [q[0] - k1[0] + k2[0]*t, q[1] - k1[1] + k2[1]*t];
+            let sign = if cb[0] < 0.0 && ca[1] < 0.0 { -1.0 } else { 1.0 };
+            (sign * (ca[0]*ca[0] + ca[1]*ca[1])
+                .min(cb[0]*cb[0] + cb[1]*cb[1]).sqrt(), base_color)
         }
         Solid::Torus(big_r, small_r) => {
             let qx = (p[0]*p[0] + p[1]*p[1]).sqrt() - big_r.val();
@@ -3180,9 +3186,12 @@ fn height_rgb(f: f64) -> Rgb {
     [230, 38, 26]
 }
 
-fn scene_sdf(scene: &Scene, p: [f64; 3]) -> (f64, Rgb) {
+/// include_2d=false في المنظور المنقسم: لوحة 3D للمجسمات فقط ولوحة 2D
+/// للمنحنيات فقط، فلا تتسرب المنحنيات أنابيبَ منقطة فوق المجسمات.
+fn scene_sdf(scene: &Scene, p: [f64; 3], include_2d: bool) -> (f64, Rgb) {
     let mut best = (f64::INFINITY, [200, 200, 200]);
     for drawn in &scene.drawn {
+        if !include_2d && !drawn_is_3d(drawn) { continue; }
         let (d, c) = match drawn {
             Drawn::Solid(solid, color) => sdf_solid(solid, p, *color),
             Drawn::Surface { expr, env, color, gradient } => {
@@ -3193,10 +3202,14 @@ fn scene_sdf(scene: &Scene, p: [f64; 3]) -> (f64, Rgb) {
                     if f.is_nan() {
                         (f64::INFINITY, *color)
                     } else {
-                        // مسافة تقريبية محافظة للسطح ع = f(س,ص)
-                        // قصّ السطح عند حدود مربعة نظيفة
+                        // مسافة حقيقية تقريبًا: القسمة على |∇f| حتى لا
+                        // يتغير سمك السطح ولا يقفز الشعاع فوقه عند الميل
+                        let e = 0.02;
+                        let fx = (eval_at(expr, env, p[0] + e, p[1], 0.0) - f) / e;
+                        let fy = (eval_at(expr, env, p[0], p[1] + e, 0.0) - f) / e;
+                        let grad = (1.0 + fx * fx + fy * fy).sqrt();
                         let edge = (p[0].abs() - 3.2).max(p[1].abs() - 3.2);
-                        let d = ((p[2] - f).abs() * 0.65 - 0.035).max(edge);
+                        let d = ((p[2] - f).abs() / grad - 0.035).max(edge);
                         (d, match gradient {
                             Some(g) => gradient_rgb(f, *g),
                             None => *color,
@@ -3207,27 +3220,47 @@ fn scene_sdf(scene: &Scene, p: [f64; 3]) -> (f64, Rgb) {
             Drawn::Implicit3D { expr, env, color } => {
                 let f = eval_at(expr, env, p[0], p[1], p[2]);
                 if f.is_nan() { (f64::INFINITY, *color) }
-                else { (f.abs() * 0.15 - 0.02, *color) }
+                else {
+                    // |f|/|∇f|: معامل ثابت كان يجعل الشعاع يقفز فوق
+                    // القشرة بعيدًا عنها فتظهر منقطة أو تختفي
+                    let e = 0.02;
+                    let gx = (eval_at(expr, env, p[0] + e, p[1], p[2]) - f) / e;
+                    let gy = (eval_at(expr, env, p[0], p[1] + e, p[2]) - f) / e;
+                    let gz = (eval_at(expr, env, p[0], p[1], p[2] + e) - f) / e;
+                    let grad = (gx*gx + gy*gy + gz*gz).sqrt().max(1e-6);
+                    (f.abs() / grad - 0.02, *color)
+                }
             }
             Drawn::Curve2D { expr, env, color } => {
                 let f = eval_at(expr, env, p[0], 0.0, 0.0);
                 if f.is_nan() { (f64::INFINITY, *color) }
                 else {
-                    let dy = p[1] - f;
+                    let e = 0.02;
+                    let df = (eval_at(expr, env, p[0] + e, 0.0, 0.0) - f) / e;
+                    let dy = (p[1] - f) / (1.0 + df * df).sqrt();
                     ((dy * dy + p[2] * p[2]).sqrt() - 0.045, *color)
                 }
             }
             Drawn::Implicit2D { expr, env, color } => {
                 let f = eval_at(expr, env, p[0], p[1], 0.0);
                 if f.is_nan() { (f64::INFINITY, *color) }
-                else { ((f * f + p[2] * p[2]).sqrt() - 0.045, *color) }
+                else {
+                    let e = 0.02;
+                    let gx = (eval_at(expr, env, p[0] + e, p[1], 0.0) - f) / e;
+                    let gy = (eval_at(expr, env, p[0], p[1] + e, 0.0) - f) / e;
+                    let d2 = f.abs() / (gx*gx + gy*gy).sqrt().max(1e-6);
+                    ((d2 * d2 + p[2] * p[2]).sqrt() - 0.045, *color)
+                }
             }
             Drawn::Polar { expr, env, color } => {
                 let th = p[1].atan2(p[0]);
                 let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
                 let f = eval_at(expr, env, th, 0.0, 0.0);
                 let f2 = eval_at(expr, env, th + 2.0 * std::f64::consts::PI, 0.0, 0.0);
-                let d = (r - f).abs().min((r - f2).abs());
+                let e = 0.01;
+                let df = (eval_at(expr, env, th + e, 0.0, 0.0) - f) / e;
+                let norm = (1.0 + (df / r.max(0.05)).powi(2)).sqrt();
+                let d = (r - f).abs().min((r - f2).abs()) / norm;
                 if d.is_nan() { (f64::INFINITY, *color) }
                 else { ((d * d + p[2] * p[2]).sqrt() - 0.045, *color) }
             }
@@ -3309,7 +3342,8 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 /// لوحة ثلاثية الأبعاد: تتبع أشعة على حقول مسافة موقعة (SDF) مع إضاءة.
-fn render_3d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: usize) {
+fn render_3d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: usize,
+             include_2d: bool) {
     let eye = [7.0, -8.6, 5.6];
     let target = [0.0, 0.0, 0.3];
     let fwd = normalize3([target[0]-eye[0], target[1]-eye[1], target[2]-eye[2]]);
@@ -3343,7 +3377,7 @@ fn render_3d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
                 let mut hit: Option<([f64; 3], Rgb)> = None;
                 for _ in 0..110 {
                     let p = [eye[0] + dir[0]*t, eye[1] + dir[1]*t, eye[2] + dir[2]*t];
-                    let (d, c) = scene_sdf(scene, p);
+                    let (d, c) = scene_sdf(scene, p, include_2d);
                     if d < 0.003 {
                         hit = Some((p, c));
                         break;
@@ -3354,12 +3388,12 @@ fn render_3d(cv: &mut Canvas, scene: &Scene, ox: usize, oy: usize, w: usize, h: 
                 if let Some((p, base)) = hit {
                     let e = 0.01;
                     let grad = [
-                        scene_sdf(scene, [p[0]+e, p[1], p[2]]).0
-                            - scene_sdf(scene, [p[0]-e, p[1], p[2]]).0,
-                        scene_sdf(scene, [p[0], p[1]+e, p[2]]).0
-                            - scene_sdf(scene, [p[0], p[1]-e, p[2]]).0,
-                        scene_sdf(scene, [p[0], p[1], p[2]+e]).0
-                            - scene_sdf(scene, [p[0], p[1], p[2]-e]).0,
+                        scene_sdf(scene, [p[0]+e, p[1], p[2]], include_2d).0
+                            - scene_sdf(scene, [p[0]-e, p[1], p[2]], include_2d).0,
+                        scene_sdf(scene, [p[0], p[1]+e, p[2]], include_2d).0
+                            - scene_sdf(scene, [p[0], p[1]-e, p[2]], include_2d).0,
+                        scene_sdf(scene, [p[0], p[1], p[2]+e], include_2d).0
+                            - scene_sdf(scene, [p[0], p[1], p[2]-e], include_2d).0,
                     ];
                     let n = normalize3(grad);
                     let diffuse = (n[0]*light[0] + n[1]*light[1] + n[2]*light[2]).max(0.0);
@@ -3384,10 +3418,10 @@ fn render_scene(scene: &Scene) -> Canvas {
     // لوحة كاملة بالمنظور الفعّال؛ المنقسم: 2D يمينًا و3D يسارًا (RTL)
     let mut cv = Canvas::new(1280, 760, [16, 20, 34]);
     match scene_effective_view(scene) {
-        ViewKind::ThreeD => render_3d(&mut cv, scene, 0, 0, 1280, 760),
+        ViewKind::ThreeD => render_3d(&mut cv, scene, 0, 0, 1280, 760, true),
         ViewKind::TwoD => render_2d(&mut cv, scene, 0, 0, 1280, 760),
         ViewKind::Split => {
-            render_3d(&mut cv, scene, 0, 0, 640, 760);
+            render_3d(&mut cv, scene, 0, 0, 640, 760, false);
             render_2d(&mut cv, scene, 640, 0, 640, 760);
             cv.rect(638, 0, 642, 760, [212, 160, 32]);
         }
@@ -3579,15 +3613,10 @@ impl ShaderGen {
                     r.shader(lang, sliders)?, h.shader(lang, sliders)?)),
                 ret = v4(&format!(
                     "length(max(d, {z2})) + min(max(d.x, d.y), 0.0), {col}", z2 = v2("0.0")))),
-            Solid::Cone(r, h) => {
-                let (rs, hs) = (r.shader(lang, sliders)?, h.shader(lang, sliders)?);
-                format!(
-                "{df} q = length(p.xy); {df} t = clamp((p.z + {hs}/2.0) / {hs}, 0.0, 1.0); \
-                 {df} side = (q - {rs} * (1.0 - t)) * ({hs} / sqrt({hs}*{hs} + {rs}*{rs})); \
-                 {df} d = max(side, max(p.z - {hs}/2.0, -{hs}/2.0 - p.z)); \
-                 return {ret};",
-                ret = v4(&format!("d, {}", col)))
-            }
+            Solid::Cone(r, h) => format!(
+                "return {};",
+                v4(&format!("sdCone(p, {}, {}), {}",
+                    r.shader(lang, sliders)?, h.shader(lang, sliders)?, col))),
             Solid::Torus(big, small) => format!(
                 "{d2} q = {qq}; \
                  return {ret};",
@@ -3733,18 +3762,37 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view: ViewKind)
                     Some(g) => format!("heightColorMode(f, {})", glsl_num(g.mode())),
                     None => shader_color(*color, lang),
                 };
+                // مسافة مقسومة على |∇f| بمشتقات عددية: سمك ثابت
+                // وشعاع لا يقفز فوق السطح عند الميل الحاد
+                // إزاحة الإحداثي داخل التعبير نفسه: بلا تعديل P
+                // (معامل WGSL ثابت، والتظليل مخاطرة ترجمة)
+                let (ex, ey) = (e.replace("P.x", "(P.x + 0.02)"),
+                                e.replace("P.y", "(P.y + 0.02)"));
+                let grad = format!(
+                    "{df} gfx = (({ex}) - f) / 0.02; \
+                     {df} gfy = (({ey}) - f) / 0.02; ");
                 sdf_terms.push(format!(
-                    "{{ {df} f = {e}; {df} edge = max(abs(P.x) - 3.2, abs(P.y) - 3.2); \
-                     {df} d = max(abs(P.z - f) * 0.65 - 0.035, edge); \
+                    "{{ {df} f = {e}; {grad} \
+                     {df} edge = max(abs(P.x) - 3.2, abs(P.y) - 3.2); \
+                     {df} d = max(abs(P.z - f) / sqrt(1.0 + gfx*gfx + gfy*gfy) - 0.035, edge); \
                      if (abs(P.x) < 4.2 && abs(P.y) < 4.2) {{ \
                      best = nearer(best, {ret}); }} }}",
                     ret = v4(&format!("d, {}", col))));
             }
             Drawn::Implicit3D { expr, env, color } => {
                 let e = expr_shader(expr, env, lang, &scene.sliders)?;
+                let (ex, ey, ez) = (e.replace("P.x", "(P.x + 0.02)"),
+                                    e.replace("P.y", "(P.y + 0.02)"),
+                                    e.replace("P.z", "(P.z + 0.02)"));
+                let grad = format!(
+                    "{df} gx = (({ex}) - f) / 0.02; \
+                     {df} gy = (({ey}) - f) / 0.02; \
+                     {df} gz = (({ez}) - f) / 0.02; ");
                 sdf_terms.push(format!(
-                    "{{ {df} f = {e}; best = nearer(best, {ret}); }}",
-                    ret = v4(&format!("abs(f) * 0.15 - 0.02, {}", shader_color(*color, lang)))));
+                    "{{ {df} f = {e}; {grad} \
+                     {df} d = abs(f) / max(sqrt(gx*gx + gy*gy + gz*gz), 0.000001) - 0.02; \
+                     best = nearer(best, {ret}); }}",
+                    ret = v4(&format!("d, {}", shader_color(*color, lang)))));
             }
             Drawn::Curve2D { .. } | Drawn::Implicit2D { .. } | Drawn::Polar { .. }
             | Drawn::Shape(..) => {
@@ -3880,7 +3928,7 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view: ViewKind)
                             curve_lines.push(format!(
                                 "{{ float f = {name}(q); col = blendCurve(col, f, {c}); }}"));
                         }
-                        sdf_terms.push(if filled {
+                        if view != ViewKind::Split { sdf_terms.push(if filled {
                             format!(
                             "{{ vec2 q2 = P.xy; float f = {name}(q2); \
                              float d = max(f, abs(P.z) - 0.02); \
@@ -3894,7 +3942,7 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view: ViewKind)
                              float d2 = abs(f) / max(length(g), 0.001); \
                              float d = sqrt(d2 * d2 + P.z * P.z) - 0.045; \
                              best = nearer(best, vec4(d, {c})); }}")
-                        });
+                        }); }
                     }
                     ShaderLang::Wgsl => {
                         if filled {
@@ -3913,7 +3961,7 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view: ViewKind)
                                                     {name}(q + vec2<f32>(0.0, dq)) - f); \
                                  col = blendCurve(col, f, length(g), {c}); }}"));
                         }
-                        sdf_terms.push(if filled {
+                        if view != ViewKind::Split { sdf_terms.push(if filled {
                             format!(
                             "{{ let q2 = P.xy; let f = {name}(q2); \
                              let d = max(f, abs(P.z) - 0.02); \
@@ -3927,7 +3975,7 @@ fn scene_shader_view(scene: &Scene, lang: ShaderLang, view: ViewKind)
                              let d2 = abs(f) / max(length(g), 0.001); \
                              let d = sqrt(d2 * d2 + P.z * P.z) - 0.045; \
                              best = nearer(best, vec4<f32>(d, {c})); }}")
-                        });
+                        }); }
                     }
                 }
             }
@@ -4028,6 +4076,16 @@ vec3 heightColorMode(float f, float mode) {{
         c = mix(c, vec3(0.95, 1.0, 1.0), smoothstep(0.75, 1.0, t));
     }}
     return c;
+}}
+float sdCone(vec3 p, float r, float h) {{
+    float hh = h / 2.0;
+    vec2 q = vec2(length(p.xy), p.z);
+    vec2 k1 = vec2(0.0, hh);
+    vec2 k2 = vec2(-r, 2.0 * hh);
+    vec2 ca = vec2(q.x - min(q.x, q.y < 0.0 ? r : 0.0), abs(q.y) - hh);
+    vec2 cb = q - k1 + k2 * clamp(dot(k1 - q, k2) / dot(k2, k2), 0.0, 1.0);
+    float s = (cb.x < 0.0 && ca.y < 0.0) ? -1.0 : 1.0;
+    return s * sqrt(min(dot(ca, ca), dot(cb, cb)));
 }}
 {funcs}
 {curve_funcs}
@@ -4193,6 +4251,16 @@ fn heightColorMode(f: f32, mode: f32) -> vec3<f32> {{
         c = mix(c, vec3<f32>(0.95, 1.0, 1.0), smoothstep(0.75, 1.0, t));
     }}
     return c;
+}}
+fn sdCone(p: vec3<f32>, r: f32, h: f32) -> f32 {{
+    let hh = h / 2.0;
+    let q = vec2<f32>(length(p.xy), p.z);
+    let k1 = vec2<f32>(0.0, hh);
+    let k2 = vec2<f32>(-r, 2.0 * hh);
+    let ca = vec2<f32>(q.x - min(q.x, select(0.0, r, q.y < 0.0)), abs(q.y) - hh);
+    let cb = q - k1 + k2 * clamp(dot(k1 - q, k2) / dot(k2, k2), 0.0, 1.0);
+    let s = select(1.0, -1.0, cb.x < 0.0 && ca.y < 0.0);
+    return s * sqrt(min(dot(ca, ca), dot(cb, cb)));
 }}
 {funcs}
 {curve_funcs}
@@ -5526,6 +5594,45 @@ mod tests {
         assert!(run_source("اطبع جذر(-١)\n").is_err());
         assert!(run_source("اطبع لو(٠)\n").is_err());
         assert_eq!(drawn_count_text(0), "لم يُرسم أي عنصر");
+    }
+
+    #[test]
+    fn drawing_accuracy_split_gradient_and_circle() {
+        // المنقسم: المنحنى لا يدخل SDF لوحة 3D (لا أنابيب منقطة فوق المجسمات)
+        let it = eval_src("ارسم ص = س² بلون أزرق\nارسم كرة(٢) بلون أخضر\n");
+        assert_eq!(scene_view(&it.scene), "split");
+        let on_curve = [2.0, 4.0, 0.0];
+        assert!(scene_sdf(&it.scene, on_curve, true).0 < 0.0, "أنبوب في 3D اليدوي");
+        assert!(scene_sdf(&it.scene, on_curve, false).0 > 0.5, "لا تسرب في المنقسم");
+        for lang in [ShaderLang::Glsl, ShaderLang::Wgsl] {
+            let split = scene_shader_view(&it.scene, lang, ViewKind::Split).unwrap();
+            assert!(!split.contains("0.045"), "لا أنبوب منحنى في شيدر المنقسم");
+            let three = scene_shader_view(&it.scene, lang, ViewKind::ThreeD).unwrap();
+            assert!(three.contains("0.045"), "المنحنى أنبوب في 3D اليدوي");
+        }
+        // سطح وضمني ثلاثي: مسافة مقسومة على التدرج في الشيدرين
+        let it = eval_src("ارسم ع = جا(س) × جتا(ص)\nارسم س² + ص² + ع² = ٤\nارسم مخروط(٢، ٣)\n");
+        for lang in [ShaderLang::Glsl, ShaderLang::Wgsl] {
+            let sh = scene_shader(&it.scene, lang).unwrap();
+            assert!(sh.contains("sqrt(1.0 + gfx*gfx + gfy*gfy)"), "تدرج السطح");
+            assert!(sh.contains("sqrt(gx*gx + gy*gy + gz*gz)"), "تدرج الضمني");
+            assert!(sh.contains("sdCone"), "مخروط دقيق");
+            assert!(!sh.contains("0.15 - 0.02"), "لا معامل مسافة ثابت");
+        }
+        // مخروط برمجي: على السطح الجانبي صفر، وداخله سالب، وفوق قمته موجب
+        let cone = Solid::Cone(Dyn::Const(2.0), Dyn::Const(3.0));
+        assert!(sdf_solid(&cone, [1.0, 0.0, 0.0], [0, 0, 0]).0.abs() < 1e-9);
+        assert!(sdf_solid(&cone, [0.0, 0.0, 0.0], [0, 0, 0]).0 < 0.0);
+        assert!(sdf_solid(&cone, [0.0, 0.0, 2.5], [0, 0, 0]).0 > 0.9);
+        // دائرة ضمنية في لوحة غير مربعة: قطراها متساويان (مقياس موحد)
+        let it = eval_src("ارسم س² + ص² = ٢٥ بلون أحمر\n");
+        let mut cv = Canvas::new(640, 760, [255, 255, 255]);
+        render_2d(&mut cv, &it.scene, 0, 0, 640, 760);
+        let red: Vec<(usize, usize)> = (0..760).flat_map(|y| (0..640).map(move |x| (x, y)))
+            .filter(|&(x, y)| cv.px[y * 640 + x] == [220, 50, 47]).collect();
+        let w = red.iter().map(|p| p.0).max().unwrap() - red.iter().map(|p| p.0).min().unwrap();
+        let h = red.iter().map(|p| p.1).max().unwrap() - red.iter().map(|p| p.1).min().unwrap();
+        assert!((w as i32 - h as i32).abs() <= 3, "الدائرة دائرة: {}×{}", w, h);
     }
 
 }
