@@ -269,6 +269,12 @@
       </span>
       <label id="spinLabel"><input type="checkbox" id="spin"> دوران تلقائي</label>
       <label><input type="checkbox" id="axes" checked> المحاور والشبكة</label>
+      <label>أرقام المحاور:
+        <select id="axisDigits" aria-label="أرقام تدريج المحاور">
+          <option value="eastern" selected>مشرقية ٠١٢٣</option>
+          <option value="western">غربية 0123</option>
+        </select>
+      </label>
       <button id="reset" class="ghost" style="margin:0;padding:4px 14px">إعادة العرض</button>
       <span id="hint">اسحب للتدوير • عجلة الفأرة للتقريب</span>
       <span id="gpu"></span>
@@ -650,6 +656,19 @@ function frame(now) {
     frames = 0; fpsAt = now;
   }
 }
+// خاصية أرقام المحاور (كخصائص GeoGebra): مشرقية افتراضيًا، محفوظة للمستخدم
+$("axisDigits").value = params.get("axisDigits")
+  || localStorage.getItem("tibyan-axis-digits") || "eastern";
+function fmtAxis(v, digits = 3) {
+  const raw = String(Math.round(v * 10 ** digits) / 10 ** digits);
+  if ($("axisDigits").value !== "eastern") return raw;
+  return raw.replace(/[0-9]/g, d => "٠١٢٣٤٥٦٧٨٩"[d])
+            .replace(".", "٫").replace("-", "−");
+}
+$("axisDigits").addEventListener("change", () => {
+  localStorage.setItem("tibyan-axis-digits", $("axisDigits").value);
+  requestRender(); if (backend === "png") run();
+});
 // أرقام تدريج محوري س/ص في منظور 2D (طبقة DOM فوق اللوحة، تتبع التحريك والتقريب)
 function drawLabels() {
   const cv = $("labels"), canvas = activeCanvas();
@@ -673,7 +692,7 @@ function drawLabels() {
   const rawStep = 50 / k;                                   // خطوة لطيفة ~50px تطابق شبكة الشيدر
   const pow = Math.pow(10, Math.floor(Math.log10(rawStep)));
   const step = [1, 2, 5, 10].map(m => m * pow).find(v => v >= rawStep) || 10 * pow;
-  const fmt = v => (Math.round(v * 1000) / 1000).toLocaleString("ar-EG");
+  const fmt = v => fmtAxis(v);
   ctx.font = "13px system-ui, sans-serif";
   ctx.fillStyle = theme === "light" ? "#26324f" : "#c7d2f2";
   const x0 = panelX + panelW / 2 - cam.panX * k, y0 = h / 2 + cam.panY * k;  // موضع الأصل
@@ -732,6 +751,7 @@ function paramsString() {
     d.name + "=" + (sliderValues.has(d.name) ? sliderValues.get(d.name) : d.value));
   lines.push("زمن=" + elapsed(performance.now()));
   lines.push("@axes=" + ($("axes").checked ? 1 : 0));
+  lines.push("@axisdigits=" + ($("axisDigits").value === "eastern" ? 1 : 0));
   lines.push("@view=" + viewCode());
   lines.push("@stlQuality=" + ($("stl-quality") ? $("stl-quality").value : 1));
   return lines.join("\n");
@@ -839,7 +859,7 @@ for (const canvas of [glCanvas, wgpuCanvas]) {
     const cx = eff === "split" ? rect.width * 3 / 4 : rect.width / 2;
     const k = Math.min(w, rect.height) / cam.scale;
     const x = cam.panX + (px - cx) / k, y = cam.panY - (py - rect.height / 2) / k;
-    const fmt = v => (Math.round(v * 100) / 100).toLocaleString("ar-EG");
+    const fmt = v => fmtAxis(v, 2);
     $("coord").textContent = "(س، ص) = (" + fmt(x) + "، " + fmt(y) + ")";
     $("coord").style.display = "block";
   };
