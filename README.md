@@ -1,5 +1,5 @@
 > هذا مستودع **مشروع تمثيل المعادلات الرياضية** (مكتوب بـRust): مفسّر ومحرك رسم لمشاهد ٢د/٣د.
-> لغة تبيان نفسها (المترجم والمواصفات والدليل) في مستودع [Tbyan-Root/tibyan-c](https://github.com/Tbyan-Root/tibyan-c).
+> لغة تبيان نفسها (المترجم والمواصفات والدليل) في مستودع [Tbyan-Root/tibyan](https://github.com/Tbyan-Root/tibyan).
 
 # تبيان — Tibyan (.tbn)
 
