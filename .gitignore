@@ -1,0 +1,10 @@
+# مخرجات بناء Rust
+/target/
+**/*.rs.bk
+
+# ملف WASM المولّد من web/build.sh
+web/tibyan.wasm
+
+# ملفات النظام والمحرر
+.DS_Store
+*.swp
